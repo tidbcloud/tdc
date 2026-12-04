@@ -804,3 +804,15 @@ func TestLayerMountScopesUnpackAndPackPaths(t *testing.T) {
 		t.Fatalf("unpack root=%q err=%v", unpackRoot, err)
 	}
 }
+
+func TestLayerMountRequiresObservableOverlay(t *testing.T) {
+	companion, _ := buildFakeDrive9(t)
+	service := testCompanionService(t.TempDir(), companion)
+	service.mountPointActive = trueMountEvidence
+	_, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{
+		Profile: dataProfile(), Driver: "fuse", MountPath: t.TempDir(), LayerRef: "named-trial", LocalRoot: t.TempDir(), MountProfile: "portable",
+	})
+	if apperr.CodeFor(err) != "fs.unpack_audit_incomplete" {
+		t.Fatalf("missing layer overlay: %v", err)
+	}
+}

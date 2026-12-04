@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/config"
 	"github.com/tidbcloud/ti-cli/internal/config/region"
+	"github.com/tidbcloud/ti-cli/internal/drive9cap"
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 	"github.com/tidbcloud/ti-cli/internal/fs/mountlocator"
 	"github.com/tidbcloud/ti-cli/internal/fswrap"
@@ -52,13 +55,6 @@ type drive9CommandResult struct {
 	Stdout    string `json:"stdout,omitempty"`
 }
 
-const (
-	drive9CapabilityLayerFork   = "layer-fork"
-	drive9CapabilityLayerMerge  = "layer-merge"
-	drive9CapabilityLayerDelete = "layer-delete"
-	drive9CapabilityLayerMount  = "layer-mount"
-)
-
 func (s Service) drive9Runner() fswrap.Runner {
 	return fswrap.Runner{
 		HomeDir:       s.HomeDir,
@@ -81,72 +77,31 @@ func (s Service) drive9Run(ctx context.Context, profile *config.Profile, args []
 	})
 }
 
-func (s Service) requireDrive9Capabilities(ctx context.Context, profile *config.Profile, capabilities ...string) error {
-	needLayerHelp := false
-	needMountHelp := false
-	for _, capability := range capabilities {
-		switch capability {
-		case drive9CapabilityLayerFork, drive9CapabilityLayerMerge, drive9CapabilityLayerDelete:
-			needLayerHelp = true
-		case drive9CapabilityLayerMount:
-			needMountHelp = true
-		default:
-			return apperr.New("fs.companion_capability_unknown", "runtime", 1, fmt.Sprintf("unknown ti fs companion capability %q", capability))
-		}
+func (s Service) requireDrive9Layer(ctx context.Context, profile *config.Profile, mountLayer bool) error {
+	result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"fs", "layer", "help"}, CaptureStdout: true})
+	if err != nil {
+		return incompatibleDrive9Error(err)
 	}
-
-	layerHelp := ""
-	if needLayerHelp {
-		result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"fs", "layer", "help"}, CaptureStdout: true})
+	if missing := drive9cap.MissingLayerCommand(string(result.Stdout) + "\n" + string(result.Stderr)); missing != "" {
+		return incompatibleDrive9Error(fmt.Errorf("missing drive9 fs layer %s", missing))
+	}
+	if mountLayer {
+		mount, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"mount", "--help"}, CaptureStdout: true})
 		if err != nil {
 			return incompatibleDrive9Error(err)
 		}
-		layerHelp = string(result.Stdout) + "\n" + string(result.Stderr)
-	}
-	mountHelp := ""
-	if needMountHelp {
-		result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"mount", "--help"}, CaptureStdout: true})
-		if err != nil {
-			return incompatibleDrive9Error(err)
-		}
-		mountHelp = string(result.Stdout) + "\n" + string(result.Stderr)
-	}
-
-	for _, capability := range capabilities {
-		available := false
-		switch capability {
-		case drive9CapabilityLayerFork:
-			available = layerHelpHasCommand(layerHelp, "fork")
-		case drive9CapabilityLayerMerge:
-			available = layerHelpHasCommand(layerHelp, "merge")
-		case drive9CapabilityLayerDelete:
-			available = layerHelpHasCommand(layerHelp, "rm")
-		case drive9CapabilityLayerMount:
-			available = layerHelpHasCommand(mountHelp, "-layer") || layerHelpHasCommand(mountHelp, "--layer")
-		}
-		if !available {
-			return incompatibleDrive9Error(nil)
+		if !drive9cap.SupportsLayerMount(string(mount.Stdout) + "\n" + string(mount.Stderr)) {
+			return incompatibleDrive9Error(fmt.Errorf("missing drive9 mount --layer"))
 		}
 	}
 	return nil
-}
-
-func layerHelpHasCommand(help, command string) bool {
-	for _, line := range strings.FieldsFunc(help, func(r rune) bool {
-		return r == '<' || r == '>' || r == '|' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
-	}) {
-		if line == command {
-			return true
-		}
-	}
-	return false
 }
 
 func incompatibleDrive9Error(cause error) error {
 	if isFSPlacementError(cause) {
 		return cause
 	}
-	message := "the installed ti-drive9 companion does not support filesystem layer fork workflows; update or reinstall ti after a compatible companion release is available"
+	message := "the installed ti-drive9 companion does not support the required filesystem layer commands or mount options; update or reinstall ti after a compatible companion release is available"
 	if cause != nil {
 		return apperr.Wrap("fs.companion_incompatible", "runtime", 1, message, cause)
 	}
@@ -626,16 +581,25 @@ func (s Service) drive9FindFiles(ctx context.Context, opts FindFilesOptions) (Se
 }
 
 func (s Service) drive9CreateLayer(ctx context.Context, opts CreateLayerOptions) (LayerResult, error) {
+	tags, ttl, err := LayerMetadata(opts.Tags, opts.TTL)
+	if err != nil {
+		return LayerResult{}, err
+	}
 	baseRoot, err := normalizeRemotePath(opts.BaseRootPath)
 	if err != nil {
 		return LayerResult{}, err
 	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerResult{}, err
+	}
 	args := []string{"fs", "layer", "create", "--json"}
 	appendFlagValue(&args, "--name", opts.LayerName)
-	appendFlagValue(&args, "--ttl", opts.TTL)
+	if strings.TrimSpace(opts.TTL) != "" {
+		args = append(args, "--ttl", strconv.FormatInt(ttl, 10))
+	}
 	appendFlagValue(&args, "--actor", opts.ActorID)
-	for _, tag := range opts.Tags {
-		appendFlagValue(&args, "--tag", tag)
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		args = append(args, "--tag", key+"="+tags[key])
 	}
 	args = append(args, drive9Remote(baseRoot))
 	result, err := s.drive9Run(ctx, opts.Profile, args, true)
@@ -650,6 +614,9 @@ func (s Service) drive9CreateLayer(ctx context.Context, opts CreateLayerOptions)
 }
 
 func (s Service) drive9ListLayers(ctx context.Context, opts ListLayersOptions) (LayerListResult, error) {
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerListResult{}, err
+	}
 	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "ls", "--json"}, true)
 	if err != nil {
 		return LayerListResult{}, err
@@ -662,14 +629,20 @@ func (s Service) drive9ListLayers(ctx context.Context, opts ListLayersOptions) (
 }
 
 func (s Service) drive9ForkLayer(ctx context.Context, opts ForkLayerOptions) (LayerResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerFork); err != nil {
+	tags, ttl, err := LayerMetadata(opts.Tags, opts.TTL)
+	if err != nil {
+		return LayerResult{}, err
+	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
 		return LayerResult{}, err
 	}
 	args := []string{"fs", "layer", "fork", "--json"}
 	appendFlagValue(&args, "--name", opts.LayerName)
-	appendFlagValue(&args, "--ttl", opts.TTL)
-	for _, tag := range opts.Tags {
-		appendFlagValue(&args, "--tag", tag)
+	if strings.TrimSpace(opts.TTL) != "" {
+		args = append(args, "--ttl", strconv.FormatInt(ttl, 10))
+	}
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		args = append(args, "--tag", key+"="+tags[key])
 	}
 	appendFlagValue(&args, "--actor", opts.ActorID)
 	args = append(args, strings.TrimSpace(opts.ParentLayerRef))
@@ -685,7 +658,7 @@ func (s Service) drive9ForkLayer(ctx context.Context, opts ForkLayerOptions) (La
 }
 
 func (s Service) drive9DeleteLayer(ctx context.Context, opts DeleteLayerOptions) (DeleteLayerResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerDelete); err != nil {
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
 		return DeleteLayerResult{}, err
 	}
 	args := []string{"fs", "layer", "rm", "--json"}
@@ -717,7 +690,11 @@ func (s Service) drive9DescribeLayer(ctx context.Context, opts DescribeLayerOpti
 }
 
 func (s Service) MergeLayer(ctx context.Context, opts LayerActionOptions) (LayerMergeResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerMerge); err != nil {
+	opts.LayerID = strings.TrimSpace(opts.LayerID)
+	if err := validateLayerReference(opts.LayerID, "--layer-ref"); err != nil {
+		return LayerMergeResult{}, err
+	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
 		return LayerMergeResult{}, err
 	}
 	result, err := s.drive9Run(ctx, opts.Profile, []string{"fs", "layer", "merge", "--json", opts.LayerID}, true)

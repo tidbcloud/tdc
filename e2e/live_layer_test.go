@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -90,7 +91,9 @@ func TestLiveFSLayerForkWorkflow(t *testing.T) {
 	}
 	mountLayer := func(layerRef, mountPath string) {
 		t.Helper()
+		base := t.TempDir()
 		args := []string{
+			"--local-root", base, "--mount-profile", "portable",
 			"--mount-path", mountPath,
 			"--remote-path", remoteRoot,
 			"--driver", "fuse",
@@ -102,6 +105,10 @@ func TestLiveFSLayerForkWorkflow(t *testing.T) {
 		result.wantStdoutContains(`"status": "mounted"`)
 		result.wantStdoutContains(`"layer_ref": "` + layerRef + `"`)
 		mounted[mountPath] = true
+		overlay := filepath.Join(base, "views", fmt.Sprintf("%x", sha256.Sum256([]byte(layerRef))), "overlay")
+		if info, err := os.Stat(overlay); err != nil || !info.IsDir() {
+			t.Fatalf("mounted layer has no overlay directory at %s: %v", overlay, err)
+		}
 	}
 	assertBaseAbsent := func(remotePath string) {
 		t.Helper()
@@ -143,8 +150,18 @@ func TestLiveFSLayerForkWorkflow(t *testing.T) {
 	assertBaseAbsent(remoteRoot + "/seed.txt")
 	child := liveLayerID(t, runFS("fork-layer", "--parent-layer-ref", parent, "--layer-name", "child-"+suffix, "--ttl", "1h"))
 	layers = append(layers, child)
+	tree := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tree, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "nested", "row"), []byte(suffix), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runFS("copy-file", "--from-local", tree, "--to-remote", remoteRoot+"/copied", "--recursive", "--layer-id", child).wantExitCode(0)
 	childMount := t.TempDir()
 	mountLayer(child, childMount)
+	waitLiveLocalFile(t, filepath.Join(childMount, "copied", "nested", "row"), suffix, 30*time.Second)
+	assertBaseAbsent(remoteRoot + "/copied/nested/row")
 	waitLiveLocalFile(t, filepath.Join(childMount, "seed.txt"), suffix, 30*time.Second)
 	if err := os.WriteFile(filepath.Join(childMount, "trial.txt"), []byte("discard"), 0600); err != nil {
 		t.Fatal(err)

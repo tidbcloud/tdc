@@ -80,7 +80,8 @@ Implemented:
 - Server-backed Filesystem token lifecycle management from
   `docs/spec/done/0030-file-system-token-lifecycle-management.md`
 - Historical filesystem layer workflows
-  from `docs/spec/done/0032-filesystem-layer-fork-workflows.md`
+  from `docs/spec/done/0032-filesystem-layer-fork-workflows.md`, updated by
+  `docs/spec/done/0032-ext01-layerfs-v36.md`
 - install and update distribution from
   `docs/spec/done/0012-install-and-update-distribution.md`
 - English PingCAP Preview documentation from

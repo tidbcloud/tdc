@@ -388,7 +388,7 @@ func TestDrive9LayerForkAndDeleteTranslateToCompanion(t *testing.T) {
 		t.Fatalf("unexpected fork response: %#v", forked)
 	}
 	forkCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "fork")
-	wantFork := []string{"fs", "layer", "fork", "--json", "--name", "style-analyst", "--ttl", "1h", "--tag", "env=dev", "--actor", "hermes", "research-base"}
+	wantFork := []string{"fs", "layer", "fork", "--json", "--name", "style-analyst", "--ttl", "3600", "--tag", "env=dev", "--actor", "hermes", "research-base"}
 	if fmt.Sprint(forkCall.Args) != fmt.Sprint(wantFork) {
 		t.Fatalf("fork args = %#v, want %#v", forkCall.Args, wantFork)
 	}
@@ -443,9 +443,26 @@ func TestDrive9LayerTipForkAndLeafDeleteOmitOptionalFlags(t *testing.T) {
 func TestDrive9LayerWorkflowRejectsIncompatibleCompanion(t *testing.T) {
 	companion, _ := buildFakeDrive9(t)
 	t.Setenv("TI_FAKE_DRIVE9_OLD_LAYER", "1")
-	_, err := testCompanionService(t.TempDir(), companion).ForkLayer(context.Background(), ForkLayerOptions{Profile: dataProfile(), ParentLayerRef: "parent"})
-	if apperr.CodeFor(err) != "fs.companion_incompatible" {
-		t.Fatalf("error = %v, want fs.companion_incompatible", err)
+	svc := testCompanionService(t.TempDir(), companion)
+	ctx, p := context.Background(), dataProfile()
+	for _, call := range []func() error{
+		func() error {
+			_, err := svc.CreateLayer(ctx, CreateLayerOptions{Profile: p, BaseRootPath: "/"})
+			return err
+		},
+		func() error { _, err := svc.ListLayers(ctx, ListLayersOptions{Profile: p}); return err },
+		func() error {
+			_, err := svc.DescribeLayer(ctx, DescribeLayerOptions{Profile: p, LayerID: "child"})
+			return err
+		},
+		func() error {
+			_, err := svc.ForkLayer(ctx, ForkLayerOptions{Profile: p, ParentLayerRef: "parent"})
+			return err
+		},
+	} {
+		if err := call(); apperr.CodeFor(err) != "fs.companion_incompatible" {
+			t.Fatalf("expected companion incompatibility, got %v", err)
+		}
 	}
 }
 
@@ -475,7 +492,7 @@ func TestDrive9LayerMountUsesCanonicalIDAndRecordsReadOnly(t *testing.T) {
 		t.Fatalf("unexpected layer mount result: %#v", result)
 	}
 	mountCall := requireFakeDrive9CallWithoutArg(t, recordPath, "--help", "mount")
-	want := []string{"mount", "--mode", "fuse", "--read-only", "--layer", "layer_01jz0123456789abcdefghjkmn", "--durability", "interactive", ":/research/q3-market", mountPath}
+	want := []string{"mount", "--mode", "fuse", "--read-only", "--layer", "layer_01jz0123456789abcdefghjkmn", ":/research/q3-market", mountPath}
 	if fmt.Sprint(mountCall.Args) != fmt.Sprint(want) {
 		t.Fatalf("mount args = %#v, want %#v", mountCall.Args, want)
 	}
@@ -503,6 +520,7 @@ func TestLayerReferenceValidation(t *testing.T) {
 		code  string
 	}{
 		{name: "empty", value: " ", code: "fs.missing_layer_reference"},
+		{name: "leading dash", value: "--force", code: "fs.invalid_layer_reference"},
 		{name: "slash", value: "parent/child", code: "fs.invalid_layer_reference"},
 		{name: "backslash", value: `parent\child`, code: "fs.invalid_layer_reference"},
 		{name: "control", value: "parent\nchild", code: "fs.invalid_layer_reference"},

@@ -2205,11 +2205,7 @@ func newFSCreateLayerCommand(info version.Info) *cobra.Command {
 			if err != nil {
 				return dryrun.Result{}, err
 			}
-			tags, err := tifs.ParseLayerTagsForDryRun(opts.Tags)
-			if err != nil {
-				return dryrun.Result{}, err
-			}
-			ttl, err := tifs.LayerTTLSeconds(opts.TTL)
+			tags, ttl, err := tifs.LayerMetadata(opts.Tags, opts.TTL)
 			if err != nil {
 				return dryrun.Result{}, err
 			}
@@ -2278,11 +2274,7 @@ func newFSForkLayerCommand(info version.Info) *cobra.Command {
 			if err := tifs.ValidateLayerReference(opts.ParentLayerRef, "--parent-layer-ref"); err != nil {
 				return dryrun.Result{}, err
 			}
-			tags, err := tifs.ParseLayerTagsForDryRun(opts.Tags)
-			if err != nil {
-				return dryrun.Result{}, err
-			}
-			ttl, err := tifs.LayerTTLSeconds(opts.TTL)
+			tags, ttl, err := tifs.LayerMetadata(opts.Tags, opts.TTL)
 			if err != nil {
 				return dryrun.Result{}, err
 			}
@@ -2291,7 +2283,7 @@ func newFSForkLayerCommand(info version.Info) *cobra.Command {
 				"name":        opts.LayerName,
 				"ttl_seconds": ttl,
 				"actor_id":    opts.ActorID,
-			}, profile, authz.FSFileWrite, tifs.LayerCapabilityFork)
+			}, profile, authz.FSFileWrite)
 		},
 	}, info)
 	cmd.Flags().String("parent-layer-ref", "", "The parent layer ID, unique name, or supported tag reference.")
@@ -2319,6 +2311,7 @@ func layerRefFlag(ctx commandContext) (string, error) {
 }
 
 func registerLayerRefFlags(cmd *cobra.Command) {
+	cmd.Long = strings.TrimSpace(cmd.Short + " Specify either --layer-ref or --layer-id.")
 	cmd.Flags().String("layer-ref", "", "Layer ID, unique name, or tag reference.")
 	cmd.Flags().String("layer-id", "", "Alias for --layer-ref.")
 	cmd.MarkFlagsMutuallyExclusive("layer-id", "layer-ref")
@@ -2380,7 +2373,7 @@ func newFSDeleteLayerCommand(info version.Info) *cobra.Command {
 			if opts.Force {
 				path += "?force=true"
 			}
-			return service.DryRunLayerMutation(ctx.cmd.Context(), ctx.CommandPath(), "delete_layer", "DELETE", path, nil, profile, authz.FSFileWrite, tifs.LayerCapabilityDelete)
+			return service.DryRunLayerMutation(ctx.cmd.Context(), ctx.CommandPath(), "delete_layer", "DELETE", path, nil, profile, authz.FSFileWrite)
 		},
 	}, info)
 	cmd.Flags().String("layer-ref", "", "The layer ID, unique name, or supported tag reference.")
@@ -2416,7 +2409,7 @@ func newFSMergeLayerCommand(info version.Info) *cobra.Command {
 			if err != nil {
 				return dryrun.Result{}, err
 			}
-			return service.DryRunLayerMutation(ctx.cmd.Context(), ctx.CommandPath(), "merge_layer", "POST", "/v1/layers/"+url.PathEscape(strings.TrimSpace(layerID))+"/merge", map[string]any{}, profile, authz.FSFileWrite, tifs.LayerCapabilityMerge)
+			return service.DryRunLayerMutation(ctx.cmd.Context(), ctx.CommandPath(), "merge_layer", "POST", "/v1/layers/"+url.PathEscape(strings.TrimSpace(layerID))+"/merge", map[string]any{}, profile, authz.FSFileWrite)
 		},
 	}, info)
 	registerLayerRefFlags(cmd)

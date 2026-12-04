@@ -251,8 +251,8 @@ func TestValidateDrive9CompanionRejectsV35(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := validateDrive9Companion(context.Background(), path)
-	if apperr.CodeFor(err) != "update.companion_incompatible" || !strings.Contains(apperr.MessageFor(err), "fs layer merge") {
-		t.Fatalf("expected missing merge: %v", err)
+	if apperr.CodeFor(err) != "update.companion_incompatible" || !strings.Contains(apperr.MessageFor(err), "fs layer ls") {
+		t.Fatalf("expected missing ls: %v", err)
 	}
 }
 

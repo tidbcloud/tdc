@@ -1677,7 +1677,7 @@ func TestFSLayerForkWorkflowCommands(t *testing.T) {
 	run := func(args ...string) commandResult {
 		return runTIWithInput(t, bin, "", env, append([]string{"fs"}, args...)...)
 	}
-	create := run("create-layer", "--base-root-path", "/workspace", "--layer-name", "child", "--ttl", "5m", "--tag", "k=v")
+	create := run("create-layer", "--base-root-path", "/workspace", "--layer-name", "child", "--ttl", "5m", "--tag", " k = v ")
 	create.wantExitCode(0)
 	fork := run("fork-layer", "--parent-layer-ref", "research-base", "--layer-name", "child", "--tag", "k=v", "--ttl", "1h", "--actor-id", "agent")
 	fork.wantExitCode(0)
@@ -1698,7 +1698,15 @@ func TestFSLayerForkWorkflowCommands(t *testing.T) {
 		r.wantStdoutContains(`"applied_paths": 2`)
 	}
 	run("delete-layer", "--layer-ref", "child", "--force").wantExitCode(0)
-	removed := [][]string{{"fork-layer", "--checkpoint-id", "v1"}, {"mount-file-system", "--checkpoint-id", "cp"}, {"find-files", "--layer-id", "child"}, {"search-file-content", "--layer-id", "child"}, {"create-layer", "--layer-id", "forced"}, {"delete-layer", "--cascade"}}
+	for _, operation := range [][]string{{"create-layer", "--base-root-path", "/workspace"}, {"fork-layer", "--parent-layer-ref", "base"}} {
+		for _, bad := range [][]string{{"--ttl", "1.5s"}, {"--ttl", "-5"}, {"--ttl", "bogus"}, {"--tag", "missing-equals"}, {"--tag", "k=v", "--tag", " k =other"}} {
+			for _, dry := range [][]string{nil, {"--dry-run"}} {
+				args := append(append([]string{}, operation...), bad...)
+				run(append(args, dry...)...).wantExitCode(2)
+			}
+		}
+	}
+	removed := [][]string{{"fork-layer", "--checkpoint-id", "v1"}, {"mount-file-system", "--checkpoint-id", "cp"}, {"find-files", "--layer-id", "child"}, {"search-file-content", "--layer-id", "child"}, {"create-layer", "--layer-id", "forced"}, {"delete-layer", "--cascade"}, {"create-layer", "--durability-mode", "durable"}, {"fork-layer", "--layer-id", "child"}}
 	for _, args := range removed {
 		res := run(args...)
 		res.wantExitCode(2)
@@ -1710,8 +1718,8 @@ func TestFSLayerForkWorkflowCommands(t *testing.T) {
 	mounted.wantStdoutContains(`"layer_id": "layer_01jz0123456789abcdefghjkmn"`)
 	run("unmount-file-system", "--mount-path", mountPath).wantExitCode(0)
 	calls := readFakeDrive9Calls(t, recordPath)
-	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "create", "--json", "--name", "child", "--ttl", "5m", "--tag", "k=v", ":/workspace"})
-	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "fork", "--json", "--name", "child", "--ttl", "1h", "--tag", "k=v", "--actor", "agent", "research-base"})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "create", "--json", "--name", "child", "--ttl", "300", "--tag", "k=v", ":/workspace"})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "fork", "--json", "--name", "child", "--ttl", "3600", "--tag", "k=v", "--actor", "agent", "research-base"})
 	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "merge", "--json", "child"})
 	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "rm", "--json", "--force", "child"})
 

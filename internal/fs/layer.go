@@ -18,12 +18,6 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 )
 
-const (
-	LayerCapabilityMerge  = drive9CapabilityLayerMerge
-	LayerCapabilityFork   = drive9CapabilityLayerFork
-	LayerCapabilityDelete = drive9CapabilityLayerDelete
-)
-
 type CreateLayerOptions struct {
 	Profile      *config.Profile
 	BaseRootPath string
@@ -104,10 +98,16 @@ func (s Service) DeleteLayer(ctx context.Context, opts DeleteLayerOptions) (Dele
 }
 
 func (s Service) DescribeLayer(ctx context.Context, opts DescribeLayerOptions) (LayerResult, error) {
+	if err := validateLayerReference(opts.LayerID, "--layer-ref"); err != nil {
+		return LayerResult{}, err
+	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerResult{}, err
+	}
 	return s.drive9DescribeLayer(ctx, opts)
 }
 
-func (s Service) DryRunLayerMutation(ctx context.Context, commandPath, operation, method, requestPath string, body any, profile *config.Profile, permission authz.Permission, capabilities ...string) (dryrun.Result, error) {
+func (s Service) DryRunLayerMutation(ctx context.Context, commandPath, operation, method, requestPath string, body any, profile *config.Profile, permission authz.Permission) (dryrun.Result, error) {
 	if profile == nil {
 		return dryrun.Result{}, apperr.New("fs.missing_profile", "config", 2, "active profile is required")
 	}
@@ -125,12 +125,10 @@ func (s Service) DryRunLayerMutation(ctx context.Context, commandPath, operation
 	} else {
 		return dryrun.Result{}, apperr.New("auth.missing_fs_api_key", "authentication", 3, fmt.Sprintf("authentication required: missing fs_api_key for profile %q. Create or configure a ti fs resource first.", profileName(profile)))
 	}
-	if len(capabilities) > 0 {
-		if err := s.requireDrive9Capabilities(ctx, profile, capabilities...); err != nil {
-			return dryrun.Result{}, err
-		}
-		checks = append(checks, dryrun.Check{Name: "companion_capability", Status: "passed", Message: strings.Join(capabilities, ", ")})
+	if err := s.requireDrive9Layer(ctx, profile, false); err != nil {
+		return dryrun.Result{}, err
 	}
+	checks = append(checks, dryrun.Check{Name: "companion_capability", Status: "passed", Message: "filesystem layer commands"})
 	return dryrun.New(
 		commandPath,
 		operation,
@@ -151,6 +149,9 @@ func validateLayerReference(value, flagName string) error {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return apperr.New("fs.missing_layer_reference", "usage", 2, flagName+" is required")
+	}
+	if strings.HasPrefix(value, "-") {
+		return apperr.New("fs.invalid_layer_reference", "usage", 2, flagName+" must not start with a dash")
 	}
 	if strings.ContainsAny(value, "/\\") {
 		return apperr.New("fs.invalid_layer_reference", "usage", 2, fmt.Sprintf("%s must not contain path separators", flagName))
@@ -185,8 +186,14 @@ func parseLayerTags(values []string) (map[string]string, error) {
 	return out, nil
 }
 
-func ParseLayerTagsForDryRun(values []string) (map[string]string, error) {
-	return parseLayerTags(values)
+// LayerMetadata validates create and fork metadata for execution and dry runs.
+func LayerMetadata(values []string, rawTTL string) (map[string]string, int64, error) {
+	tags, err := parseLayerTags(values)
+	if err != nil {
+		return nil, 0, err
+	}
+	ttl, err := LayerTTLSeconds(rawTTL)
+	return tags, ttl, err
 }
 
 func formatLayerTags(tags map[string]string) string {
@@ -246,7 +253,7 @@ func (r LayerMergeResult) Human() string {
 	return fmt.Sprintf("%s layer=%s applied_paths=%d", r.Status, r.LayerID, r.AppliedPaths)
 }
 
-// LayerTTLSeconds converts the companion TTL flag into the wire value for dry-run output.
+// LayerTTLSeconds converts a layer TTL to whole seconds.
 func LayerTTLSeconds(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

@@ -154,5 +154,5 @@ func companionMountMode(driver string) string {
 // an ordinary mount keeps the documented interactive default instead of the
 // engine's auto default.
 func mountDurabilityForwarded(opts MountFileSystemOptions) bool {
-	return companionMountMode(opts.Driver) == "fuse"
+	return !opts.ReadOnly && companionMountMode(opts.Driver) == "fuse"
 }

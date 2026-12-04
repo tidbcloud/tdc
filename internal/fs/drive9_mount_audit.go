@@ -3,6 +3,7 @@ package fs
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -78,10 +79,10 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 		}
 	}
 	if opts.LayerRef != "" {
-		if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerMount); err != nil {
+		if err := s.requireDrive9Layer(ctx, opts.Profile, true); err != nil {
 			return MountResult{}, err
 		}
-		layer, err := s.DescribeLayer(ctx, DescribeLayerOptions{Profile: opts.Profile, LayerID: opts.LayerRef})
+		layer, err := s.drive9DescribeLayer(ctx, DescribeLayerOptions{Profile: opts.Profile, LayerID: opts.LayerRef})
 		if err != nil {
 			return MountResult{}, err
 		}
@@ -179,6 +180,14 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 	// so a slow archive cannot slip past it.
 	readyErr := s.waitForMountReady(ctx, opts.MountPath, opts.ReadyTimeout, fmt.Sprintf("; to stop it run: ti fs unmount-file-system --mount-path %q", opts.MountPath))
 	if unpackPossible {
+		if opts.LayerID != "" {
+			overlay := filepath.Join(auditRoot, "overlay")
+			info, err := os.Lstat(overlay)
+			if err != nil || !info.IsDir() {
+				auditErr := apperr.New("fs.unpack_audit_incomplete", "runtime", 1, fmt.Sprintf("cannot audit the layer overlay directory %q", overlay))
+				return MountResult{}, s.stopMountAfterUnsafeAudit(ctx, opts, auditErr)
+			}
+		}
 		if auditErr := auditUnpackedOverlaySymlinks(auditRoot, overlayBefore); auditErr != nil {
 			return MountResult{}, s.stopMountAfterUnsafeAudit(ctx, opts, auditErr)
 		}

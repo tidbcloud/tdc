@@ -3,6 +3,7 @@ package e2e
 import (
 	"crypto/sha256"
 	"fmt"
+	"github.com/tidbcloud/ti-cli/internal/drive9cap"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -336,7 +337,10 @@ func TestInstallersValidateCompanionCommandSurfaceBeforeInstallation(t *testing.
 	if powerShellValidation < 0 || powerShellInstall < 0 || powerShellValidation >= powerShellInstall {
 		t.Fatal("install.ps1 must validate the staged companion before installing it")
 	}
-	for _, required := range []string{"create", "fork", "merge", "rm", "layer", "exec"} {
+	if !strings.Contains(shell, "for command in "+drive9cap.LayerCommands+";") || !strings.Contains(powerShell, `@("`+strings.Join(strings.Fields(drive9cap.LayerCommands), `", "`)+`")`) {
+		t.Fatal("installer layer commands differ from runtime")
+	}
+	for _, required := range []string{"layer", "exec"} {
 		if !strings.Contains(shell, required) || !strings.Contains(powerShell, required) {
 			t.Fatalf("installers do not validate required companion surface %q", required)
 		}

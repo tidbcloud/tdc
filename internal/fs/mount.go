@@ -195,7 +195,7 @@ func (s Service) DryRunMountFileSystem(ctx context.Context, commandPath string, 
 		return dryrun.Result{}, err
 	}
 	if opts.LayerRef != "" {
-		if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerMount); err != nil {
+		if err := s.requireDrive9Layer(ctx, opts.Profile, true); err != nil {
 			return dryrun.Result{}, err
 		}
 	}

@@ -165,6 +165,7 @@ func TestNormalizeMountDurabilityWebDAV(t *testing.T) {
 	}
 }
 
+// TestCompanionMountModeMatchesCompanionAutoResolution keeps auto mode in sync with the companion.
 func TestCompanionMountModeMatchesCompanionAutoResolution(t *testing.T) {
 	wantAuto := "fuse"
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {

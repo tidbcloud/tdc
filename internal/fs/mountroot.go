@@ -120,6 +120,8 @@ func companionMountRootLabel(remoteRoot string) string {
 	return label
 }
 
+// Drive9 bbb61cbc3ccda6748475a650035a9653922ad0ff defines the canonical ID
+// in pkg/viewprotocol and its disk layout in pkg/mountstate/layer_local_root.go.
 var canonicalLayerID = regexp.MustCompile(`^layer_[0-9a-hjkmnp-tv-z]{26}$`)
 
 func layerLocalRoot(base, layerID string) string {

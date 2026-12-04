@@ -105,7 +105,7 @@ validate_companion() {
   if ! layer_help="$("$companion_path" fs layer help 2>&1)"; then
     error "downloaded ti-drive9 companion cannot report its filesystem layer commands"
   fi
-  for command in create fork merge rm; do
+  for command in create ls inspect fork merge rm; do
     if ! printf '%s\n' "$layer_help" | grep -Eq "(^|[[:space:]<|])${command}([[:space:]>|]|$)"; then
       error "downloaded ti-drive9 companion is incompatible: missing drive9 fs layer ${command}"
     fi
