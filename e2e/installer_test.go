@@ -239,11 +239,11 @@ func compatibleDrive9ShellFixture(callLog string) string {
 	return fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$*" >> %q
 if [ "$1 $2 $3" = "fs layer help" ]; then
-  printf 'usage: drive9 fs layer <create|list|fork|chain|delete>\n'
+  printf 'usage: drive9 fs layer <create|ls|inspect|fork|merge|rm>\n'
   exit 0
 fi
 if [ "$1 $2" = "mount --help" ]; then
-  printf '  -layer string\n  -checkpoint string\n'
+  printf '  -layer value\n'
   exit 0
 fi
 if [ "$1 $2" = "exec --help" ]; then
@@ -336,7 +336,7 @@ func TestInstallersValidateCompanionCommandSurfaceBeforeInstallation(t *testing.
 	if powerShellValidation < 0 || powerShellInstall < 0 || powerShellValidation >= powerShellInstall {
 		t.Fatal("install.ps1 must validate the staged companion before installing it")
 	}
-	for _, required := range []string{"fork", "chain", "delete", "layer", "checkpoint", "exec"} {
+	for _, required := range []string{"create", "fork", "merge", "rm", "layer", "exec"} {
 		if !strings.Contains(shell, required) || !strings.Contains(powerShell, required) {
 			t.Fatalf("installers do not validate required companion surface %q", required)
 		}

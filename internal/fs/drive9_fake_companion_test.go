@@ -62,31 +62,28 @@ func main() {
 		if os.Getenv("TI_FAKE_DRIVE9_OLD_LAYER") == "1" {
 			fmt.Println("usage: drive9 fs layer <create|list|status|diff|checkpoint|rollback|commit>")
 		} else {
-			fmt.Println("usage: drive9 fs layer <create|list|status|diff|checkpoint|rollback|commit|fork|chain|delete>")
+			fmt.Println("usage: drive9 fs layer <create|ls|inspect|fork|merge|rm>")
 		}
 	case len(args) >= 2 && args[0] == "mount" && args[1] == "--help":
 		if os.Getenv("TI_FAKE_DRIVE9_OLD_LAYER") == "1" {
 			fmt.Println("usage: drive9 mount [flags] [:/remote] <mountpoint>")
 		} else {
-			fmt.Println("-layer string")
-			fmt.Println("-checkpoint string")
+			fmt.Println("-layer value")
 		}
 	case len(args) >= 3 && args[0] == "fs" && args[1] == "layer" && args[2] == "fork":
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"layer_id": "child-id", "name": "style-analyst", "state": "active", "base_root_path": "/research/q3-market",
-			"parent_layer_id": "parent-id", "origin_seq": 12, "origin_checkpoint_id": "seed", "root_layer_id": "root-id", "depth": 1,
+			"parent_layer_id": "parent-id", "snap_gen": 12, "fence": 2,
 		})
-	case len(args) >= 3 && args[0] == "fs" && args[1] == "layer" && args[2] == "chain":
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"chain": []map[string]any{
-			{"layer_id": "root-id", "name": "research-base", "state": "active", "depth": 0, "limit_seq": 12, "base_root_path": "/research/q3-market"},
-			{"layer_id": "child-id", "name": "style-analyst", "state": "active", "depth": 1, "parent_layer_id": "root-id", "origin_seq": 12, "limit_seq": 12, "origin_checkpoint_id": "seed", "base_root_path": "/research/q3-market"},
-		}})
-	case len(args) >= 3 && args[0] == "fs" && args[1] == "layer" && args[2] == "delete":
-		if os.Getenv("TI_FAKE_DRIVE9_DELETE_DESCENDANT") == "1" {
-			fmt.Fprintln(os.Stderr, "fs layer delete: layer has live descendants")
+
+	case len(args) >= 3 && args[0] == "fs" && args[1] == "layer" && args[2] == "inspect":
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"layer_id": "layer_01jz0123456789abcdefghjkmn"})
+	case len(args) >= 3 && args[0] == "fs" && args[1] == "layer" && args[2] == "rm":
+		if os.Getenv("TI_FAKE_DRIVE9_DELETE_MOUNTED") == "1" {
+			fmt.Fprintln(os.Stderr, "layer is exclusively mounted")
 			os.Exit(1)
 		}
-		fmt.Fprintln(os.Stdout, "ok")
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"layer_id": args[len(args)-1], "status": "deleted"})
 	case args[0] == "create":
 		if path := os.Getenv("TI_FAKE_DRIVE9_BREAK_CREDENTIAL_ROOT"); path != "" {
 			_ = os.RemoveAll(path)

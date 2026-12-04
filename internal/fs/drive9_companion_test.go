@@ -372,49 +372,36 @@ func TestDrive9CopyDoesNotRetryNonReplayableStreamsOrAppend(t *testing.T) {
 	}
 }
 
-func TestDrive9LayerForkChainAndDeleteTranslateToCompanion(t *testing.T) {
+func TestDrive9LayerForkAndDeleteTranslateToCompanion(t *testing.T) {
 	companion, recordPath := buildFakeDrive9(t)
 	t.Setenv("TI_FAKE_DRIVE9_RECORD", recordPath)
 	service := testCompanionService(t.TempDir(), companion)
 	profile := dataProfile()
 
 	forked, err := service.ForkLayer(context.Background(), ForkLayerOptions{
-		Profile: profile, ParentLayerRef: "research-base", LayerID: "child-id", LayerName: "style-analyst", CheckpointID: "seed", ActorID: "hermes",
+		Profile: profile, ParentLayerRef: "research-base", TTL: "1h", LayerName: "style-analyst", Tags: []string{"env=dev"}, ActorID: "hermes",
 	})
 	if err != nil {
 		t.Fatalf("ForkLayer failed: %v", err)
 	}
-	if forked.LayerID != "child-id" || forked.ParentLayerID != "parent-id" || forked.OriginCheckpointID != "seed" || forked.Depth != 1 {
+	if forked.LayerID != "child-id" || forked.ParentLayerID != "parent-id" || forked.SnapGen != 12 || forked.Fence != 2 {
 		t.Fatalf("unexpected fork response: %#v", forked)
 	}
 	forkCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "fork")
-	wantFork := []string{"fs", "layer", "fork", "--json", "--id", "child-id", "--name", "style-analyst", "--checkpoint", "seed", "--actor", "hermes", "research-base"}
+	wantFork := []string{"fs", "layer", "fork", "--json", "--name", "style-analyst", "--ttl", "1h", "--tag", "env=dev", "--actor", "hermes", "research-base"}
 	if fmt.Sprint(forkCall.Args) != fmt.Sprint(wantFork) {
 		t.Fatalf("fork args = %#v, want %#v", forkCall.Args, wantFork)
 	}
 
-	chain, err := service.ListLayerChain(context.Background(), ListLayerChainOptions{Profile: profile, LayerRef: "style-analyst"})
-	if err != nil {
-		t.Fatalf("ListLayerChain failed: %v", err)
-	}
-	if len(chain.Chain) != 2 || chain.Chain[0].LayerID != "root-id" || chain.Chain[1].LimitSeq != 12 {
-		t.Fatalf("unexpected chain response: %#v", chain)
-	}
-	chainCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "chain")
-	wantChain := []string{"fs", "layer", "chain", "--json", "style-analyst"}
-	if fmt.Sprint(chainCall.Args) != fmt.Sprint(wantChain) {
-		t.Fatalf("chain args = %#v, want %#v", chainCall.Args, wantChain)
-	}
-
-	deleted, err := service.DeleteLayer(context.Background(), DeleteLayerOptions{Profile: profile, LayerRef: "style-brief", Cascade: true})
+	deleted, err := service.DeleteLayer(context.Background(), DeleteLayerOptions{Profile: profile, LayerRef: "style-brief", Force: true})
 	if err != nil {
 		t.Fatalf("DeleteLayer failed: %v", err)
 	}
-	if deleted.Status != "abandoned" || !deleted.Cascade || deleted.LayerRef != "style-brief" {
+	if deleted.Status != "deleted" || deleted.LayerID != "style-brief" {
 		t.Fatalf("unexpected delete response: %#v", deleted)
 	}
-	deleteCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "delete")
-	wantDelete := []string{"fs", "layer", "delete", "--cascade", "style-brief"}
+	deleteCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "rm")
+	wantDelete := []string{"fs", "layer", "rm", "--json", "--force", "style-brief"}
 	if fmt.Sprint(deleteCall.Args) != fmt.Sprint(wantDelete) {
 		t.Fatalf("delete args = %#v, want %#v", deleteCall.Args, wantDelete)
 	}
@@ -443,11 +430,11 @@ func TestDrive9LayerTipForkAndLeafDeleteOmitOptionalFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteLayer failed: %v", err)
 	}
-	if deleted.Cascade {
-		t.Fatalf("leaf delete unexpectedly enabled cascade: %#v", deleted)
+	if deleted.Status != "deleted" {
+		t.Fatalf("unexpected deletion receipt: %#v", deleted)
 	}
-	deleteCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "delete")
-	wantDelete := []string{"fs", "layer", "delete", "leaf-id"}
+	deleteCall := requireFakeDrive9Call(t, recordPath, "fs", "layer", "rm")
+	wantDelete := []string{"fs", "layer", "rm", "--json", "leaf-id"}
 	if fmt.Sprint(deleteCall.Args) != fmt.Sprint(wantDelete) {
 		t.Fatalf("leaf delete args = %#v, want %#v", deleteCall.Args, wantDelete)
 	}
@@ -462,16 +449,16 @@ func TestDrive9LayerWorkflowRejectsIncompatibleCompanion(t *testing.T) {
 	}
 }
 
-func TestDrive9DeleteLayerPreservesDescendantConflict(t *testing.T) {
+func TestDrive9DeleteLayerPreservesMountConflict(t *testing.T) {
 	companion, _ := buildFakeDrive9(t)
-	t.Setenv("TI_FAKE_DRIVE9_DELETE_DESCENDANT", "1")
+	t.Setenv("TI_FAKE_DRIVE9_DELETE_MOUNTED", "1")
 	_, err := testCompanionService(t.TempDir(), companion).DeleteLayer(context.Background(), DeleteLayerOptions{Profile: dataProfile(), LayerRef: "parent"})
-	if err == nil || !strings.Contains(apperr.MessageFor(err), "live descendants") {
+	if err == nil || !strings.Contains(apperr.MessageFor(err), "exclusively mounted") {
 		t.Fatalf("delete descendant conflict was not preserved: %v", err)
 	}
 }
 
-func TestDrive9LayerCheckpointMountIsReadOnlyAndRecorded(t *testing.T) {
+func TestDrive9LayerMountUsesCanonicalIDAndRecordsReadOnly(t *testing.T) {
 	home := t.TempDir()
 	companion, recordPath := buildFakeDrive9(t)
 	t.Setenv("TI_FAKE_DRIVE9_RECORD", recordPath)
@@ -479,16 +466,16 @@ func TestDrive9LayerCheckpointMountIsReadOnlyAndRecorded(t *testing.T) {
 	checkpointService := testCompanionService(home, companion)
 	checkpointService.mountPointActive = trueMountEvidence
 	result, err := checkpointService.MountFileSystem(context.Background(), MountFileSystemOptions{
-		Profile: dataProfile(), MountPath: mountPath, RemotePath: "/research/q3-market", Driver: "fuse", LayerRef: "style-analyst", CheckpointID: "v5",
+		Profile: dataProfile(), MountPath: mountPath, RemotePath: "/research/q3-market", Driver: "fuse", LayerRef: "style-analyst", ReadOnly: true,
 	})
 	if err != nil {
 		t.Fatalf("MountFileSystem failed: %v", err)
 	}
-	if !result.ReadOnly || result.LayerRef != "style-analyst" || result.CheckpointID != "v5" || result.Driver != "fuse" {
+	if !result.ReadOnly || result.LayerRef != "style-analyst" || result.LayerID != "layer_01jz0123456789abcdefghjkmn" || result.Driver != "fuse" {
 		t.Fatalf("unexpected layer mount result: %#v", result)
 	}
 	mountCall := requireFakeDrive9CallWithoutArg(t, recordPath, "--help", "mount")
-	want := []string{"mount", "--mode", "fuse", "--read-only", "--layer", "style-analyst", "--checkpoint", "v5", ":/research/q3-market", mountPath}
+	want := []string{"mount", "--mode", "fuse", "--read-only", "--layer", "layer_01jz0123456789abcdefghjkmn", "--durability", "interactive", ":/research/q3-market", mountPath}
 	if fmt.Sprint(mountCall.Args) != fmt.Sprint(want) {
 		t.Fatalf("mount args = %#v, want %#v", mountCall.Args, want)
 	}
@@ -496,7 +483,7 @@ func TestDrive9LayerCheckpointMountIsReadOnlyAndRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read mount locator: %v", err)
 	}
-	if locator.LayerRef != "style-analyst" || locator.CheckpointID != "v5" || !locator.ReadOnly || locator.RemotePath != "/research/q3-market" {
+	if locator.LayerRef != "style-analyst" || locator.LayerID != "layer_01jz0123456789abcdefghjkmn" || !locator.ReadOnly || locator.RemotePath != "/research/q3-market" {
 		t.Fatalf("unexpected layer mount locator: %#v", locator)
 	}
 }
@@ -504,17 +491,8 @@ func TestDrive9LayerCheckpointMountIsReadOnlyAndRecorded(t *testing.T) {
 func TestLayerMountValidationRejectsUnsupportedInputs(t *testing.T) {
 	profile := dataProfile()
 	service := Service{}
-	if _, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{Profile: profile, MountPath: "/tmp/x", Driver: "fuse", CheckpointID: "v5"}); apperr.CodeFor(err) != "fs.checkpoint_requires_layer" {
-		t.Fatalf("checkpoint-only error = %v", err)
-	}
 	if _, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{Profile: profile, MountPath: "/tmp/x", Driver: "webdav", LayerRef: "layer"}); apperr.CodeFor(err) != "fs.layer_mount_requires_fuse" {
 		t.Fatalf("webdav layer error = %v", err)
-	}
-	if _, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{Profile: profile, MountPath: "/tmp/x", Driver: "fuse", LayerRef: "layer", CheckpointID: "v5", ReadOnlySet: true}); apperr.CodeFor(err) != "fs.checkpoint_mount_read_only" {
-		t.Fatalf("explicit writable checkpoint error = %v", err)
-	}
-	if _, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{Profile: profile, MountPath: "/tmp/x", Driver: "fuse", LayerRef: "layer", CheckpointID: "v5", WriteBackCache: true, WriteBackCacheSet: true}); apperr.CodeFor(err) != "fs.checkpoint_mount_read_only" {
-		t.Fatalf("checkpoint write-back error = %v", err)
 	}
 }
 
@@ -540,17 +518,21 @@ func TestLayerReferenceValidation(t *testing.T) {
 	}
 }
 
-func TestDrive9RecursiveLayerCopyIsRejectedLocally(t *testing.T) {
-	companion, recordPath := buildFakeDrive9(t)
-	t.Setenv("TI_FAKE_DRIVE9_RECORD", recordPath)
-	_, err := testCompanionService(t.TempDir(), companion).CopyFile(context.Background(), CopyFileOptions{
-		Profile: dataProfile(), FromLocal: ".", ToRemote: "/research/q3-market", Recursive: true, LayerID: "research-base",
-	})
-	if apperr.CodeFor(err) != "fs.recursive_layer_copy_unsupported" {
-		t.Fatalf("error = %v, want fs.recursive_layer_copy_unsupported", err)
+func TestDrive9LayerCopyFlags(t *testing.T) {
+	opts := CopyFileOptions{FromLocal: ".", ToRemote: "/data", Recursive: true, LayerID: "trial"}
+	args, _, _, err := drive9CopyArgs(opts)
+	if err != nil || fmt.Sprint(args) != "[fs cp --recursive --layer trial . :/data]" {
+		t.Fatalf("args=%v err=%v", args, err)
 	}
-	if _, statErr := os.Stat(recordPath); !os.IsNotExist(statErr) {
-		t.Fatalf("rejected copy invoked companion: %v", statErr)
+	opts.Recursive = false
+	opts.Append = true
+	if _, _, _, err := drive9CopyArgs(opts); apperr.CodeFor(err) != "fs.invalid_copy_flags" {
+		t.Fatalf("append: %v", err)
+	}
+	opts.Append = false
+	opts.Description = "label"
+	if _, _, _, err := drive9CopyArgs(opts); apperr.CodeFor(err) != "fs.invalid_copy_flags" {
+		t.Fatalf("description: %v", err)
 	}
 }
 

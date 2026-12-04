@@ -793,7 +793,7 @@ func validateDrive9Companion(ctx context.Context, path string) error {
 	if err != nil {
 		return incompatibleDrive9CompanionError("read filesystem layer command surface", layerHelp, err)
 	}
-	for _, command := range []string{"fork", "chain", "delete"} {
+	for _, command := range []string{"create", "fork", "merge", "rm"} {
 		if !drive9HelpHasToken(layerHelp, command) {
 			return incompatibleDrive9CompanionError("missing `drive9 fs layer "+command+"`", layerHelp, nil)
 		}
@@ -803,10 +803,8 @@ func validateDrive9Companion(ctx context.Context, path string) error {
 	if err != nil {
 		return incompatibleDrive9CompanionError("read filesystem mount command surface", mountHelp, err)
 	}
-	for _, flag := range []string{"layer", "checkpoint"} {
-		if !drive9HelpHasFlag(mountHelp, flag) {
-			return incompatibleDrive9CompanionError("missing `drive9 mount --"+flag+"`", mountHelp, nil)
-		}
+	if !drive9HelpHasFlag(mountHelp, "layer") {
+		return incompatibleDrive9CompanionError("missing `drive9 mount --layer`", mountHelp, nil)
 	}
 
 	if _, err := drive9HelpOutput(ctx, path, "exec", "--help"); err != nil {
@@ -834,7 +832,7 @@ func drive9HelpHasToken(help, token string) bool {
 
 func drive9HelpHasFlag(help, flag string) bool {
 	for _, field := range strings.Fields(help) {
-		if strings.TrimLeft(field, "-") == flag {
+		if field == "-"+flag || field == "--"+flag {
 			return true
 		}
 	}

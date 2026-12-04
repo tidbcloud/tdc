@@ -79,7 +79,7 @@ Implemented:
   `docs/spec/done/0018-fs-token-auth-and-config-free-access.md`
 - Server-backed Filesystem token lifecycle management from
   `docs/spec/done/0030-file-system-token-lifecycle-management.md`
-- Filesystem layer fork, ancestry, deletion, and historical mount workflows
+- Historical filesystem layer workflows
   from `docs/spec/done/0032-filesystem-layer-fork-workflows.md`
 - install and update distribution from
   `docs/spec/done/0012-install-and-update-distribution.md`
@@ -136,12 +136,9 @@ Implemented:
 - `ti fs create-layer`
 - `ti fs list-layers`
 - `ti fs fork-layer`
-- `ti fs list-layer-chain`
 - `ti fs describe-layer`
-- `ti fs diff-layer`
-- `ti fs create-layer-checkpoint`
 - `ti fs delete-layer`
-- `ti fs rollback-layer`
+- `ti fs merge-layer`
 - `ti fs commit-layer`
 - `ti fs mount-file-system`
 - `ti fs drain-file-system`
@@ -293,8 +290,8 @@ For ti fs data-plane and mount runtime, the live suite creates uniquely named
 remote paths, exercises real file create/read/list/copy/move/delete flows,
 range reads, append, resume, recursive local/remote copy, stdin/stdout copy,
 tags/descriptions, chmod, symlink, hardlink, pack/unpack, real public layer
-create/list/describe/diff/checkpoint/rollback/commit flows, layer-aware
-copy/find where Drive9 exposes it, vault create/read/replace/delete, delegated
+create/list/describe/fork/delete/merge flows, layer-aware
+copy where Drive9 exposes it, vault create/read/replace/delete, delegated
 vault grant reads, vault mount read on macOS/Linux hosts when available,
 journal create/append/read/search/verify, public Git clone/hydrate/worktree
 flows, mount and drain through the companion runtime, and explicit WebDAV
@@ -629,20 +626,15 @@ Implemented command behavior:
 - `ti fs create-symlink --target README.md --link-path /workspace/README.link`
 - `ti fs create-hardlink --source-path /workspace/README.md --link-path /workspace/README.hard`
 - `ti fs search-file-content --path /workspace --pattern "hello"`
-- `ti fs search-file-content --path /workspace --pattern "hello" --layer-id layer-1`
 - `ti fs find-files --path /workspace --file-name-pattern "*.md"`
-- `ti fs find-files --path /workspace --file-name-pattern "*.md" --layer-id layer-1`
-- `ti fs create-layer --layer-id layer-1 --base-root-path /workspace --layer-name task --durability-mode restore-safe --tag task=auth`
+- `ti fs create-layer --base-root-path /workspace --layer-name task --ttl 1h --tag task=auth`
 - `ti fs list-layers`
 - `ti fs list-layers --output text`
-- `ti fs fork-layer --parent-layer-ref layer-1 --layer-name child --checkpoint-id cp-1`
-- `ti fs list-layer-chain --layer-ref child --output text`
+- `ti fs fork-layer --parent-layer-ref layer-1 --layer-name child --ttl 30m`
 - `ti fs describe-layer --layer-id layer-1`
-- `ti fs diff-layer --layer-id layer-1`
 - `ti fs copy-file --from-local ./README.md --to-remote /workspace/layered.md --layer-id layer-1`
-- `ti fs create-layer-checkpoint --layer-id layer-1 --checkpoint-id cp-1 --label before-commit`
 - `ti fs delete-layer --layer-ref child`
-- `ti fs rollback-layer --layer-id layer-1`
+- `ti fs merge-layer --layer-id layer-1`
 - `ti fs commit-layer --layer-id layer-1`
 - `ti fs pack-file-system --local-root ~/.ti/local/fs/demo --remote-root /workspace --mount-profile portable`
 - `ti fs pack-file-system --mount-path ./workspace`
@@ -656,7 +648,6 @@ Implemented command behavior:
 - `ti fs mount-file-system --file-system-id <file-system-id> --mount-path ./workspace --driver fuse --cache-dir ~/.ti/cache/workspace --write-back-cache=false`
 - `ti fs mount-file-system --file-system-id <file-system-id> --mount-path ./workspace --driver fuse --durability close-sync`
 - `ti fs mount-file-system --file-system-id <file-system-id> --mount-path ./workspace --remote-path /workspace --driver fuse --layer-ref layer-1`
-- `ti fs mount-file-system --file-system-id <file-system-id> --mount-path ./workspace-v1 --remote-path /workspace --driver fuse --layer-ref layer-1 --checkpoint-id cp-1`
 - `ti fs drain-file-system --mount-path ./workspace`
 - `ti fs drain-file-system --mount-path ./workspace --timeout 30s`
 - `ti fs unmount-file-system --mount-path ./workspace`
@@ -735,12 +726,9 @@ Registered command surface:
 - `ti fs create-layer`
 - `ti fs list-layers`
 - `ti fs fork-layer`
-- `ti fs list-layer-chain`
 - `ti fs describe-layer`
-- `ti fs diff-layer`
-- `ti fs create-layer-checkpoint`
 - `ti fs delete-layer`
-- `ti fs rollback-layer`
+- `ti fs merge-layer`
 - `ti fs commit-layer`
 - `ti fs pack-file-system`
 - `ti fs unpack-file-system`
@@ -1207,8 +1195,7 @@ ordinary mount keeps its documented behavior instead of following the engine's
 combination. FUSE mounts forward the tier, including `--driver auto` mounts on
 platforms whose automatic choice is FUSE; WebDAV mounts forward none and reject
 every explicit tier except `auto` with `fs.webdav_durability_unsupported`;
-checkpoint mounts are read-only, force `auto`, and reject any other explicit
-tier. Report the effective tier as `durability` in the mount result and do not
+report the effective tier as `durability` in the mount result and do not
 reintroduce the removed `write_back_cache` boolean.
 
 Do not implement or expose ti commands for Drive9 internal APIs that are not

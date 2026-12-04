@@ -99,7 +99,6 @@ type SearchFileContentOptions struct {
 	Path    string
 	Pattern string
 	Limit   int32
-	LayerID string
 }
 
 type FindFilesOptions struct {
@@ -108,7 +107,6 @@ type FindFilesOptions struct {
 	FileNamePattern string
 	ResourceType    string
 	Tag             string
-	LayerID         string
 	Newer           string
 	Older           string
 	MinSizeBytes    int64
@@ -640,9 +638,7 @@ func validateCopyMetadataFlags(opts CopyFileOptions) error {
 	if strings.TrimSpace(opts.FromRemote) != "" {
 		return apperr.New("fs.invalid_copy_flags", "usage", 2, "--tag and --description are only supported for local or stdin uploads")
 	}
-	if opts.LayerID != "" {
-		return apperr.New("fs.invalid_copy_flags", "usage", 2, "--tag and --description cannot be combined with --layer-id")
-	}
+
 	return nil
 }
 

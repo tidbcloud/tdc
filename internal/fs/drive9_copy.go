@@ -608,8 +608,8 @@ func drive9CopyArgs(opts CopyFileOptions) ([]string, string, string, error) {
 // is used by the server-side --overwrite replace, which copies to a sibling
 // temporary path first; every other caller passes "".
 func drive9CopyArgsForTarget(opts CopyFileOptions, targetOverride string) ([]string, string, string, error) {
-	if opts.Recursive && strings.TrimSpace(opts.LayerID) != "" {
-		return nil, "", "", apperr.New("fs.recursive_layer_copy_unsupported", "usage", 2, "--recursive cannot be combined with --layer-id; mount the layer with --driver fuse and copy the directory through the mounted path")
+	if strings.TrimSpace(opts.LayerID) != "" && (opts.Append || opts.Description != "") {
+		return nil, "", "", apperr.New("fs.invalid_copy_flags", "usage", 2, "--layer-id cannot be combined with --append or --description")
 	}
 	args := []string{"fs", "cp"}
 	if opts.Resume {

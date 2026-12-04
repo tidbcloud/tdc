@@ -165,49 +165,6 @@ func TestNormalizeMountDurabilityWebDAV(t *testing.T) {
 	}
 }
 
-// TestNormalizeMountDurabilityCheckpoint keeps read-only checkpoint mounts on
-// the engine default and refuses a tier that cannot take effect there.
-func TestNormalizeMountDurabilityCheckpoint(t *testing.T) {
-	base := MountFileSystemOptions{Driver: "fuse", LayerRef: "layer", CheckpointID: "cp-1"}
-	got, err := normalizeMountOptions(base)
-	if err != nil {
-		t.Fatalf("default checkpoint mount failed: %v", err)
-	}
-	if !got.ReadOnly {
-		t.Fatal("checkpoint mount must be read-only")
-	}
-	if got.Durability != MountDurabilityAuto {
-		t.Fatalf("checkpoint durability = %q, want %s", got.Durability, MountDurabilityAuto)
-	}
-	if mountDurabilityForwarded(got) {
-		t.Fatal("checkpoint mount must not forward --durability")
-	}
-
-	explicitAuto := base
-	explicitAuto.Durability = MountDurabilityAuto
-	explicitAuto.DurabilitySet = true
-	if _, err := normalizeMountOptions(explicitAuto); err != nil {
-		t.Fatalf("explicit auto checkpoint mount failed: %v", err)
-	}
-	explicitLegacyOff := base
-	explicitLegacyOff.WriteBackCache = false
-	explicitLegacyOff.WriteBackCacheSet = true
-	if _, err := normalizeMountOptions(explicitLegacyOff); err != nil {
-		t.Fatalf("explicit write-back-cache=false checkpoint mount failed: %v", err)
-	}
-
-	for _, tier := range []string{MountDurabilityInteractive, MountDurabilityFsync, MountDurabilityCloseSync, MountDurabilityWriteSync} {
-		explicit := base
-		explicit.Durability = tier
-		explicit.DurabilitySet = true
-		if _, err := normalizeMountOptions(explicit); apperr.CodeFor(err) != "fs.checkpoint_mount_read_only" {
-			t.Fatalf("checkpoint %s error = %v, want fs.checkpoint_mount_read_only", tier, err)
-		}
-	}
-}
-
-// TestCompanionMountModeMatchesCompanionAutoResolution pins the local mirror of
-// the companion's --mode auto rule, which decides whether a tier is forwarded.
 func TestCompanionMountModeMatchesCompanionAutoResolution(t *testing.T) {
 	wantAuto := "fuse"
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {

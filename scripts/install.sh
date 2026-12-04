@@ -105,7 +105,7 @@ validate_companion() {
   if ! layer_help="$("$companion_path" fs layer help 2>&1)"; then
     error "downloaded ti-drive9 companion cannot report its filesystem layer commands"
   fi
-  for command in fork chain delete; do
+  for command in create fork merge rm; do
     if ! printf '%s\n' "$layer_help" | grep -Eq "(^|[[:space:]<|])${command}([[:space:]>|]|$)"; then
       error "downloaded ti-drive9 companion is incompatible: missing drive9 fs layer ${command}"
     fi
@@ -114,11 +114,9 @@ validate_companion() {
   if ! mount_help="$("$companion_path" mount --help 2>&1)"; then
     error "downloaded ti-drive9 companion cannot report its mount options"
   fi
-  for flag in layer checkpoint; do
-    if ! printf '%s\n' "$mount_help" | grep -Eq "(^|[[:space:]])--?${flag}([[:space:]]|$)"; then
-      error "downloaded ti-drive9 companion is incompatible: missing drive9 mount --${flag}"
-    fi
-  done
+  if ! printf '%s\n' "$mount_help" | grep -Eq '(^|[[:space:]])--?layer([[:space:]]|$)'; then
+    error "downloaded ti-drive9 companion is incompatible: missing drive9 mount --layer"
+  fi
 
   if ! "$companion_path" exec --help >/dev/null 2>&1; then
     error "downloaded ti-drive9 companion is incompatible: missing drive9 Runtime exec command; retry after the matching companion release is published"
