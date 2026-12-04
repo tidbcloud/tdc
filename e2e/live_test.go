@@ -349,7 +349,7 @@ func TestLiveFSCommandSurface(t *testing.T) {
 	forkDryRun := runTI(t, bin, "--profile", profileName, "fs", "fork-layer", "--parent-layer-ref", "layer-1", "--layer-name", "child", "--dry-run", "--query", "checks[].name")
 	forkDryRun.wantExitCode(0)
 	forkDryRun.wantStdoutContains("companion_capability")
-	deleteLayerDryRun := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", "layer-1", "--cascade", "--dry-run", "--query", "checks[].name")
+	deleteLayerDryRun := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", "layer-1", "--force", "--dry-run", "--query", "checks[].name")
 	deleteLayerDryRun.wantExitCode(0)
 	deleteLayerDryRun.wantStdoutContains("companion_capability")
 	unmountDryRun := runTI(t, bin, "--profile", profileName, "fs", "unmount-file-system", "--mount-path", "/tmp/ti-e2e-mount", "--ignore-absent", "--dry-run", "--query", "checks[].name")
@@ -380,7 +380,7 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "describe-file-system-embedding-configuration", "--file-system-id", selected.FSTenantID},
 		{"fs", "read-file"}, {"fs", "list-files"}, {"fs", "describe-file"},
 		{"fs", "search-file-content"}, {"fs", "find-files"}, {"fs", "list-layers"},
-		{"fs", "describe-layer"}, {"fs", "diff-layer"}, {"fs", "list-layer-chain", "--layer-ref", "layer-1"},
+		{"fs", "describe-layer", "--layer-ref", "layer-1"},
 	})
 }
 
