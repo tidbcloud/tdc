@@ -104,27 +104,30 @@ func main() {
 		return
 	}
 	if hasPrefix(args, "fs", "layer", "help") {
-		fmt.Println("usage: drive9 fs layer <create|list|status|diff|checkpoint|rollback|commit|fork|chain|delete>")
+		fmt.Println("usage: drive9 fs layer <create|ls|inspect|fork|merge|rm>")
 		return
 	}
 	if hasPrefix(args, "mount", "--help") {
-		fmt.Println("-layer string")
-		fmt.Println("-checkpoint string")
+		fmt.Println("-layer value")
 		return
 	}
-	if hasPrefix(args, "fs", "layer", "fork") {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"layer_id": "child-id", "name": "child", "state": "active", "base_root_path": "/workspace",
-			"parent_layer_id": "parent-id", "origin_seq": 7, "origin_checkpoint_id": flagValue(args, "--checkpoint"), "root_layer_id": "root-id", "depth": 1,
-		})
-		return
-	}
-	if hasPrefix(args, "fs", "layer", "chain") {
-		fmt.Println(`{"chain":[{"layer_id":"root-id","name":"root","state":"active","depth":0,"limit_seq":7,"base_root_path":"/workspace"},{"layer_id":"child-id","name":"child","state":"active","parent_layer_id":"root-id","origin_seq":7,"origin_checkpoint_id":"seed","depth":1,"limit_seq":7,"base_root_path":"/workspace"}]}`)
-		return
-	}
-	if hasPrefix(args, "fs", "layer", "delete") {
-		fmt.Println("ok")
+	if hasPrefix(args, "fs", "layer") {
+		layer := map[string]any{"layer_id": "child-id", "name": "child", "parent_layer_id": "parent-id", "base_root_path": "/workspace", "fence": 2, "snap_gen": 7}
+		switch args[2] {
+		case "inspect":
+			layer["layer_id"] = "layer_01jz0123456789abcdefghjkmn"
+			_ = json.NewEncoder(os.Stdout).Encode(layer)
+		case "create", "fork":
+			_ = json.NewEncoder(os.Stdout).Encode(layer)
+		case "ls":
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"layers": []any{layer}})
+		case "merge":
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"layer_id": "child-id", "status": "merged", "applied_paths": 2})
+		case "rm":
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"layer_id": "child-id", "status": "deleted"})
+		default:
+			os.Exit(2)
+		}
 		return
 	}
 	if hasPrefix(args, "create") {

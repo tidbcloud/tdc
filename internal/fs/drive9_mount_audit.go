@@ -3,6 +3,7 @@ package fs
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,6 +34,12 @@ func (s Service) unpackAuditLocalRoot(opts UnpackFileSystemOptions) (string, err
 	if err != nil {
 		return "", err
 	}
+	if locator, _, err := mountlocator.Read(homeDir, mountPath); err == nil && locator.LayerID != "" {
+		if filepath.IsAbs(locator.LocalRoot) {
+			return layerLocalRoot(locator.LocalRoot, locator.LayerID), nil
+		}
+		return "", apperr.New("fs.unpack_unknown_local_root", "runtime", 1, "this layer mount has no recorded overlay root; pass its effective --local-root")
+	}
 	if state, _, readErr := mountstate.Read(homeDir, mountPath); readErr == nil {
 		if localRoot := strings.TrimSpace(state.LocalRoot); localRoot != "" && filepath.IsAbs(localRoot) {
 			return filepath.Clean(localRoot), nil
@@ -52,8 +59,8 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 	// Security (information protection): mount-time auto/explicit unpack writes a
 	// local overlay through the companion, so audit it exactly like
 	// unpack-file-system does. An unpack target ti cannot resolve is refused
-	// rather than silently skipped, and the resolved root is passed to the
-	// companion so both sides write the same overlay.
+	// rather than silently skipped, and layer mounts pin the canonical ID for both the
+	// companion and the local audit.
 	auditRoot, unpackPossible, err := s.mountOverlayAudit(opts, remotePath)
 	if err != nil {
 		return MountResult{}, err
@@ -70,6 +77,20 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 			return MountResult{}, apperr.Wrap("fs.mount_local_root_unresolved", "config", 2,
 				"resolve the local overlay root that --pack-path is packed from", err)
 		}
+	}
+	if opts.LayerRef != "" {
+		if err := s.requireDrive9Layer(ctx, opts.Profile, true); err != nil {
+			return MountResult{}, err
+		}
+		layer, err := s.drive9DescribeLayer(ctx, DescribeLayerOptions{Profile: opts.Profile, LayerID: opts.LayerRef})
+		if err != nil {
+			return MountResult{}, err
+		}
+		if !canonicalLayerID.MatchString(layer.LayerID) {
+			return MountResult{}, apperr.New("fs.companion_decode", "runtime", 1, "layer inspection returned an invalid layer ID")
+		}
+		opts.LayerID = layer.LayerID
+		auditRoot = layerLocalRoot(auditRoot, opts.LayerID)
 	}
 	var overlayBefore map[string]overlayEntryInfo
 	if unpackPossible {
@@ -90,15 +111,7 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 		args = append(args, "--read-only")
 	}
 	if opts.LayerRef != "" {
-		capabilities := []string{drive9CapabilityLayerMount}
-		if opts.CheckpointID != "" {
-			capabilities = append(capabilities, drive9CapabilityCheckpointMount)
-		}
-		if err := s.requireDrive9Capabilities(ctx, opts.Profile, capabilities...); err != nil {
-			return MountResult{}, err
-		}
-		appendFlagValue(&args, "--layer", opts.LayerRef)
-		appendFlagValue(&args, "--checkpoint", opts.CheckpointID)
+		appendFlagValue(&args, "--layer", opts.LayerID)
 	}
 	fuseRequested := strings.TrimSpace(opts.Driver) == "fuse"
 	if fuseRequested {
@@ -167,6 +180,14 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 	// so a slow archive cannot slip past it.
 	readyErr := s.waitForMountReady(ctx, opts.MountPath, opts.ReadyTimeout, fmt.Sprintf("; to stop it run: ti fs unmount-file-system --mount-path %q", opts.MountPath))
 	if unpackPossible {
+		if opts.LayerID != "" {
+			overlay := filepath.Join(auditRoot, "overlay")
+			info, err := os.Lstat(overlay)
+			if err != nil || !info.IsDir() {
+				auditErr := apperr.New("fs.unpack_audit_incomplete", "runtime", 1, fmt.Sprintf("cannot audit the layer overlay directory %q", overlay))
+				return MountResult{}, s.stopMountAfterUnsafeAudit(ctx, opts, auditErr)
+			}
+		}
 		if auditErr := auditUnpackedOverlaySymlinks(auditRoot, overlayBefore); auditErr != nil {
 			return MountResult{}, s.stopMountAfterUnsafeAudit(ctx, opts, auditErr)
 		}
@@ -192,7 +213,7 @@ func (s Service) drive9MountFileSystem(ctx context.Context, opts MountFileSystem
 	if driver == "webdav" {
 		durability = MountDurabilityAuto
 	}
-	return MountResult{Status: "mounted", Profile: profileName(opts.Profile), FileSystemName: opts.Profile.FSResourceName, MountPath: opts.MountPath, RemotePath: remotePath, Driver: driver, Endpoint: &endpoint, MountProfile: opts.MountProfile, LocalRoot: auditRoot, PackPaths: opts.PackPaths, Durability: durability, LayerRef: opts.LayerRef, CheckpointID: opts.CheckpointID, ReadOnly: opts.ReadOnly}, nil
+	return MountResult{Status: "mounted", Profile: profileName(opts.Profile), FileSystemName: opts.Profile.FSResourceName, MountPath: opts.MountPath, RemotePath: remotePath, Driver: driver, Endpoint: &endpoint, MountProfile: opts.MountProfile, LocalRoot: auditRoot, PackPaths: opts.PackPaths, Durability: durability, LayerRef: opts.LayerRef, LayerID: opts.LayerID, ReadOnly: opts.ReadOnly}, nil
 }
 
 // stopMountAfterUnsafeAudit tears down a mount whose overlay failed the audit. It

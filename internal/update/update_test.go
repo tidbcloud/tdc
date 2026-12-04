@@ -241,6 +241,21 @@ func TestApplyRejectsIncompatibleCompanionBeforeReplacingFiles(t *testing.T) {
 	}
 }
 
+func TestValidateDrive9CompanionRejectsV35(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell companion fixture is Unix-only")
+	}
+	path := filepath.Join(t.TempDir(), "drive9")
+	stale := strings.Replace(compatibleDrive9CompanionScript, "create|ls|inspect|fork|merge|rm", "create|list|status|fork|chain|delete", 1)
+	if err := os.WriteFile(path, []byte(stale), 0755); err != nil {
+		t.Fatal(err)
+	}
+	err := validateDrive9Companion(context.Background(), path)
+	if apperr.CodeFor(err) != "update.companion_incompatible" || !strings.Contains(apperr.MessageFor(err), "fs layer ls") {
+		t.Fatalf("expected missing ls: %v", err)
+	}
+}
+
 func TestValidateDrive9CompanionRejectsLegacySurfaceWithoutRuntimeExec(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell companion fixture is Unix-only")
@@ -248,12 +263,11 @@ func TestValidateDrive9CompanionRejectsLegacySurfaceWithoutRuntimeExec(t *testin
 	path := filepath.Join(t.TempDir(), "drive9")
 	legacy := `#!/bin/sh
 if [ "$1 $2 $3" = "fs layer help" ]; then
-  echo 'usage: drive9 fs layer <create|list|fork|chain|delete>'
+  echo 'usage: drive9 fs layer <create|ls|inspect|fork|merge|rm>'
   exit 0
 fi
 if [ "$1 $2" = "mount --help" ]; then
-  echo '  -layer string'
-  echo '  -checkpoint string'
+  echo '  -layer value'
   exit 0
 fi
 echo 'drive9: unknown command exec' >&2
@@ -270,12 +284,11 @@ exit 2
 
 const compatibleDrive9CompanionScript = `#!/bin/sh
 if [ "$1 $2 $3" = "fs layer help" ]; then
-  echo 'usage: drive9 fs layer <create|list|fork|chain|delete>'
+  echo 'usage: drive9 fs layer <create|ls|inspect|fork|merge|rm>'
   exit 0
 fi
 if [ "$1 $2" = "mount --help" ]; then
-  echo '  -layer string'
-  echo '  -checkpoint string'
+  echo '  -layer value'
   exit 0
 fi
 if [ "$1 $2" = "exec --help" ]; then

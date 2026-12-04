@@ -310,10 +310,10 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "read-file", "help"}, {"fs", "chmod-file", "help"},
 		{"fs", "create-symlink", "help"}, {"fs", "create-hardlink", "help"},
 		{"fs", "create-layer", "help"}, {"fs", "list-layers", "help"},
-		{"fs", "fork-layer", "help"}, {"fs", "list-layer-chain", "help"},
-		{"fs", "describe-layer", "help"}, {"fs", "diff-layer", "help"},
-		{"fs", "create-layer-checkpoint", "help"}, {"fs", "delete-layer", "help"}, {"fs", "rollback-layer", "help"},
-		{"fs", "commit-layer", "help"}, {"fs", "pack-file-system", "help"},
+		{"fs", "fork-layer", "help"},
+		{"fs", "describe-layer", "help"},
+		{"fs", "delete-layer", "help"},
+		{"fs", "merge-layer", "help"}, {"fs", "pack-file-system", "help"},
 		{"fs", "unpack-file-system", "help"}, {"fs", "drain-file-system", "help"},
 		{"fs", "cp", "help"}, {"fs", "cat", "help"}, {"fs", "ls", "help"},
 		{"fs", "stat", "help"}, {"fs", "mv", "help"}, {"fs", "rm", "help"},
@@ -330,9 +330,9 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "delete-file-system", "--file-system-id", selected.FSTenantID, "--confirm-file-system-name", selectedDisplayName},
 		{"fs", "update-file-system-extract-configuration", "--file-system-id", selected.FSTenantID, "--media-type", "image", "--enabled", "false"},
 		{"fs", "update-file-system-embedding-configuration", "--file-system-id", selected.FSTenantID, "--enabled", "false"},
-		{"fs", "create-layer", "--layer-id", "layer-1", "--base-root-path", "/workspace", "--layer-name", "dev"},
-		{"fs", "create-layer-checkpoint", "--layer-id", "layer-1", "--checkpoint-id", "cp-1"},
-		{"fs", "rollback-layer", "--layer-id", "layer-1"}, {"fs", "commit-layer", "--layer-id", "layer-1"},
+		{"fs", "create-layer", "--base-root-path", "/workspace", "--layer-name", "dev"},
+		{"fs", "fork-layer", "--parent-layer-ref", "test-parent", "--ttl", "1h"},
+		{"fs", "delete-layer", "--layer-ref", "layer-1"}, {"fs", "commit-layer", "--layer-id", "layer-1"},
 		{"fs", "pack-file-system", "--local-root", "/tmp/ti-e2e-pack", "--remote-root", "/workspace", "--mount-profile", "portable"},
 		{"fs", "unpack-file-system", "--local-root", "/tmp/ti-e2e-pack", "--remote-root", "/workspace", "--mount-profile", "portable"},
 		{"fs", "mount-file-system", "--mount-path", "/tmp/ti-e2e-mount", "--driver", "webdav"},
@@ -349,7 +349,7 @@ func TestLiveFSCommandSurface(t *testing.T) {
 	forkDryRun := runTI(t, bin, "--profile", profileName, "fs", "fork-layer", "--parent-layer-ref", "layer-1", "--layer-name", "child", "--dry-run", "--query", "checks[].name")
 	forkDryRun.wantExitCode(0)
 	forkDryRun.wantStdoutContains("companion_capability")
-	deleteLayerDryRun := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", "layer-1", "--cascade", "--dry-run", "--query", "checks[].name")
+	deleteLayerDryRun := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", "layer-1", "--force", "--dry-run", "--query", "checks[].name")
 	deleteLayerDryRun.wantExitCode(0)
 	deleteLayerDryRun.wantStdoutContains("companion_capability")
 	unmountDryRun := runTI(t, bin, "--profile", profileName, "fs", "unmount-file-system", "--mount-path", "/tmp/ti-e2e-mount", "--ignore-absent", "--dry-run", "--query", "checks[].name")
@@ -380,7 +380,7 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "describe-file-system-embedding-configuration", "--file-system-id", selected.FSTenantID},
 		{"fs", "read-file"}, {"fs", "list-files"}, {"fs", "describe-file"},
 		{"fs", "search-file-content"}, {"fs", "find-files"}, {"fs", "list-layers"},
-		{"fs", "describe-layer"}, {"fs", "diff-layer"}, {"fs", "list-layer-chain", "--layer-ref", "layer-1"},
+		{"fs", "describe-layer", "--layer-ref", "layer-1"},
 	})
 }
 
@@ -971,16 +971,15 @@ func TestLiveFSDataPlaneLifecycle(t *testing.T) {
 		readResumeUpload.fail("upload resume should preserve uploaded contents")
 	}
 
-	layerID := "ti-e2e-layer-" + suffix
-	checkpointID := layerID + "-cp"
+	var layerID string
 	layerClosed := false
 	defer func() {
-		if layerClosed {
+		if layerID == "" || layerClosed {
 			return
 		}
-		rollback := runTI(t, bin, "--profile", profileName, "fs", "rollback-layer", "--layer-id", layerID)
+		rollback := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", layerID)
 		if rollback.exitCode != 0 && rollback.exitCode != 5 {
-			t.Logf("cleanup rollback failed for layer %s: exit=%d stdout=%s stderr=%s", layerID, rollback.exitCode, rollback.stdout, rollback.stderr)
+			t.Logf("cleanup deletion failed for layer %s: exit=%d stdout=%s stderr=%s", layerID, rollback.exitCode, rollback.stdout, rollback.stderr)
 		}
 	}()
 	createLayer := runTI(
@@ -988,16 +987,14 @@ func TestLiveFSDataPlaneLifecycle(t *testing.T) {
 		bin,
 		"--profile", profileName,
 		"fs", "create-layer",
-		"--layer-id", layerID,
 		"--base-root-path", rootPath,
 		"--layer-name", "live-e2e-"+suffix,
-		"--durability-mode", "restore-safe",
+		"--ttl", "1h",
 		"--actor-id", "ti-live-e2e",
 		"--tag", "test=ti-e2e",
 		"--tag", "suffix="+suffix,
 	)
-	createLayer.wantExitCode(0)
-	createLayer.wantStdoutContains(layerID)
+	layerID = liveLayerID(t, createLayer)
 
 	listLayers := runTI(t, bin, "--profile", profileName, "fs", "list-layers", "--query", fmt.Sprintf("layers[?layer_id=='%s'].layer_id | [0]", layerID))
 	listLayers.wantExitCode(0)
@@ -1017,48 +1014,12 @@ func TestLiveFSDataPlaneLifecycle(t *testing.T) {
 	copyToLayer.wantExitCode(0)
 	copyToLayer.wantStdoutContains(`"status"`)
 
-	diffLayer := runTI(t, bin, "--profile", profileName, "fs", "diff-layer", "--layer-id", layerID, "--output", "text")
-	diffLayer.wantExitCode(0)
-	diffLayer.wantStdoutContains(layerCopyPath)
-
-	createCheckpoint := runTI(t, bin, "--profile", profileName, "fs", "create-layer-checkpoint", "--layer-id", layerID, "--checkpoint-id", checkpointID, "--label", "live-e2e")
-	createCheckpoint.wantExitCode(0)
-	createCheckpoint.wantStdoutContains(checkpointID)
-
-	childID := layerID + "-child"
-	childDeleted := false
-	defer func() {
-		if childDeleted {
-			return
-		}
-		cleanup := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", childID, "--cascade")
-		if cleanup.exitCode != 0 && cleanup.exitCode != 5 {
-			t.Logf("cleanup delete failed for child layer %s: exit=%d stdout=%s stderr=%s", childID, cleanup.exitCode, cleanup.stdout, cleanup.stderr)
-		}
-	}()
-	forkChild := runTI(t, bin, "--profile", profileName, "fs", "fork-layer", "--parent-layer-ref", layerID, "--layer-id", childID, "--layer-name", "live-e2e-child-"+suffix, "--checkpoint-id", checkpointID, "--actor-id", "ti-live-e2e-child")
-	forkChild.wantExitCode(0)
-	forkChild.wantStdoutContains(childID)
-	forkChild.wantStdoutContains(layerID)
-
-	chain := runTI(t, bin, "--profile", profileName, "fs", "list-layer-chain", "--layer-ref", childID)
-	chain.wantExitCode(0)
-	chain.wantStdoutContains(`"layer_id": "` + layerID + `"`)
-	chain.wantStdoutContains(`"layer_id": "` + childID + `"`)
-	chainText := runTI(t, bin, "--profile", profileName, "fs", "list-layer-chain", "--layer-ref", childID, "--output", "text")
-	chainText.wantExitCode(0)
-	chainText.wantStdoutContains("PARENT_LAYER_ID")
-
-	deleteChild := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", childID)
-	deleteChild.wantExitCode(0)
-	deleteChild.wantStdoutContains(`"status": "abandoned"`)
-	childDeleted = true
-	describeDeletedChild := runTI(t, bin, "--profile", profileName, "fs", "describe-layer", "--layer-id", childID)
-	describeDeletedChild.wantExitCode(0)
-	describeDeletedChild.wantStdoutContains(`"state": "abandoned"`)
-
-	waitLiveFSResult(t, bin, []string{"--profile", profileName, "fs", "find-files", "--path", rootPath, "--file-name-pattern", "copy-layer.txt", "--layer-id", layerID, "--limit", "5"}, layerCopyPath, 2*time.Minute, "find file inside layer")
-
+	child := runTI(t, bin, "--profile", profileName, "fs", "fork-layer", "--parent-layer-ref", layerID, "--layer-name", "child-"+suffix, "--ttl", "1h")
+	childID := liveLayerID(t, child)
+	child.wantStdoutContains(layerID)
+	deletedChild := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", childID)
+	deletedChild.wantExitCode(0)
+	deletedChild.wantStdoutContains("deleted")
 	commitLayer := runTI(t, bin, "--profile", profileName, "fs", "commit-layer", "--layer-id", layerID)
 	commitLayer.wantExitCode(0)
 	commitLayer.wantStdoutContains(`"status"`)

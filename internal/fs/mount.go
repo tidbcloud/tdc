@@ -37,7 +37,6 @@ type MountFileSystemOptions struct {
 	RemotePath      string
 	Driver          string
 	ReadOnly        bool
-	ReadOnlySet     bool
 	ReadyTimeout    time.Duration
 	CacheDir        string
 	ReadCacheMB     int64
@@ -60,8 +59,8 @@ type MountFileSystemOptions struct {
 	PackPaths         []string
 	UnpackArchivePath string
 	NoAutoUnpack      bool
+	LayerID           string
 	LayerRef          string
-	CheckpointID      string
 }
 
 type UnmountFileSystemOptions struct {
@@ -99,9 +98,10 @@ type MountResult struct {
 	MountProfile   string               `json:"mount_profile,omitempty"`
 	LocalRoot      string               `json:"local_root,omitempty"`
 	PackPaths      []string             `json:"pack_paths,omitempty"`
+	LayerID        string               `json:"layer_id,omitempty"`
 	LayerRef       string               `json:"layer_ref,omitempty"`
-	CheckpointID   string               `json:"checkpoint_id,omitempty"`
-	ReadOnly       bool                 `json:"read_only,omitempty"`
+
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type MountRemoteSnapshot struct {
@@ -195,11 +195,7 @@ func (s Service) DryRunMountFileSystem(ctx context.Context, commandPath string, 
 		return dryrun.Result{}, err
 	}
 	if opts.LayerRef != "" {
-		capabilities := []string{drive9CapabilityLayerMount}
-		if opts.CheckpointID != "" {
-			capabilities = append(capabilities, drive9CapabilityCheckpointMount)
-		}
-		if err := s.requireDrive9Capabilities(ctx, opts.Profile, capabilities...); err != nil {
+		if err := s.requireDrive9Layer(ctx, opts.Profile, true); err != nil {
 			return dryrun.Result{}, err
 		}
 	}
@@ -221,9 +217,6 @@ func (s Service) DryRunMountFileSystem(ctx context.Context, commandPath string, 
 	if opts.LayerRef != "" {
 		checks = append(checks, dryrun.Check{Name: "layer_view", Status: "passed", Message: opts.LayerRef})
 	}
-	if opts.CheckpointID != "" {
-		checks = append(checks, dryrun.Check{Name: "checkpoint_view", Status: "passed", Message: opts.CheckpointID + " (read-only)"})
-	}
 	description := "normal execution starts the ti-drive9 companion mount and returns once the requested path is readable"
 	return dryrun.New(
 		commandPath,
@@ -233,11 +226,10 @@ func (s Service) DryRunMountFileSystem(ctx context.Context, commandPath string, 
 			Method:      "GET",
 			Path:        "/v1/status",
 			Body: map[string]any{
-				"driver":        opts.Driver,
-				"durability":    opts.Durability,
-				"layer_ref":     opts.LayerRef,
-				"checkpoint_id": opts.CheckpointID,
-				"read_only":     opts.ReadOnly,
+				"driver":     opts.Driver,
+				"durability": opts.Durability,
+				"layer_ref":  opts.LayerRef,
+				"read_only":  opts.ReadOnly,
 			},
 		},
 		checks...,
@@ -246,41 +238,18 @@ func (s Service) DryRunMountFileSystem(ctx context.Context, commandPath string, 
 
 func normalizeLayerMountOptions(opts MountFileSystemOptions) (MountFileSystemOptions, error) {
 	opts.LayerRef = strings.TrimSpace(opts.LayerRef)
-	opts.CheckpointID = strings.TrimSpace(opts.CheckpointID)
-	if opts.CheckpointID != "" && opts.LayerRef == "" {
-		return MountFileSystemOptions{}, apperr.New("fs.checkpoint_requires_layer", "usage", 2, "--checkpoint-id requires --layer-ref")
-	}
 	if opts.LayerRef == "" {
 		return opts, nil
 	}
 	if err := validateLayerReference(opts.LayerRef, "--layer-ref"); err != nil {
 		return MountFileSystemOptions{}, err
 	}
-	if opts.CheckpointID != "" {
-		if err := validateLayerReference(opts.CheckpointID, "--checkpoint-id"); err != nil {
-			return MountFileSystemOptions{}, err
-		}
-		if opts.ReadOnlySet && !opts.ReadOnly {
-			return MountFileSystemOptions{}, apperr.New("fs.checkpoint_mount_read_only", "usage", 2, "checkpoint mounts are read-only; remove --read-only=false")
-		}
-		if opts.WriteBackCacheSet && opts.WriteBackCache {
-			return MountFileSystemOptions{}, apperr.New("fs.checkpoint_mount_read_only", "usage", 2, "checkpoint mounts are read-only; remove --write-back-cache=true")
-		}
-		if opts.DurabilityExplicit && opts.Durability != MountDurabilityAuto {
-			return MountFileSystemOptions{}, apperr.New("fs.checkpoint_mount_read_only", "usage", 2, fmt.Sprintf("checkpoint mounts are read-only; remove --durability=%s", opts.Durability))
-		}
-		opts.ReadOnly = true
-		opts.WriteBackCache = false
-		// A checkpoint view never writes, so ti forwards no tier and reports
-		// the engine's own default instead of the interactive mount default.
-		opts.Durability = MountDurabilityAuto
-	}
 	driverName := strings.TrimSpace(opts.Driver)
 	if driverName == "" {
 		driverName = "auto"
 	}
 	if driverName == "webdav" {
-		return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "layer and checkpoint mounts require FUSE; install or enable FUSE and use --driver fuse")
+		return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "layer mounts require FUSE; install or enable FUSE and use --driver fuse")
 	}
 	if driverName == "auto" {
 		driver, err := mountdriver.Resolve("auto")
@@ -288,10 +257,10 @@ func normalizeLayerMountOptions(opts MountFileSystemOptions) (MountFileSystemOpt
 			return MountFileSystemOptions{}, apperr.New("fs.invalid_mount_driver", "usage", 2, err.Error())
 		}
 		if driver.Name() != "fuse" {
-			return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "automatic mount selection would use WebDAV, but layer and checkpoint mounts require FUSE; install or enable FUSE and use --driver fuse")
+			return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "automatic mount selection would use WebDAV, but layer mounts require FUSE; install or enable FUSE and use --driver fuse")
 		}
 		if err := driver.CheckPrerequisites(); err != nil {
-			return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "layer and checkpoint mounts require FUSE: "+err.Error())
+			return MountFileSystemOptions{}, apperr.New("fs.layer_mount_requires_fuse", "usage", 2, "layer mounts require FUSE: "+err.Error())
 		}
 		opts.Driver = "fuse"
 		return opts, nil
@@ -803,9 +772,6 @@ func (r MountResult) Human() string {
 	}
 	if r.LayerRef != "" {
 		lines = append(lines, "Layer: "+r.LayerRef)
-	}
-	if r.CheckpointID != "" {
-		lines = append(lines, "Checkpoint: "+r.CheckpointID)
 	}
 	if r.ReadOnly {
 		lines = append(lines, "Read only: true")

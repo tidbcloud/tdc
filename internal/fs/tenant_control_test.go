@@ -102,7 +102,8 @@ func TestTenantControlCreateWaitUsesOnlyCompanionReadiness(t *testing.T) {
 
 	service := directTenantService(home, server.URL)
 	service.CompanionPath = companion
-	service.FSReadyWaitTimeout = time.Second
+	// This success case launches a freshly built companion twice. Allow for first-launch overhead.
+	service.FSReadyWaitTimeout = 10 * time.Second
 	service.FSReadyWaitPollInterval = time.Millisecond
 	result, err := service.CreateFileSystem(context.Background(), CreateFileSystemOptions{Profile: testProfile(), WaitUntilReady: true})
 	if err != nil {

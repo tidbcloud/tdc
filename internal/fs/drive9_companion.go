@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/config"
 	"github.com/tidbcloud/ti-cli/internal/config/region"
+	"github.com/tidbcloud/ti-cli/internal/drive9cap"
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 	"github.com/tidbcloud/ti-cli/internal/fs/mountlocator"
 	"github.com/tidbcloud/ti-cli/internal/fswrap"
@@ -52,14 +55,6 @@ type drive9CommandResult struct {
 	Stdout    string `json:"stdout,omitempty"`
 }
 
-const (
-	drive9CapabilityLayerFork       = "layer-fork"
-	drive9CapabilityLayerChain      = "layer-chain"
-	drive9CapabilityLayerDelete     = "layer-delete"
-	drive9CapabilityLayerMount      = "layer-mount"
-	drive9CapabilityCheckpointMount = "checkpoint-mount"
-)
-
 func (s Service) drive9Runner() fswrap.Runner {
 	return fswrap.Runner{
 		HomeDir:       s.HomeDir,
@@ -82,74 +77,31 @@ func (s Service) drive9Run(ctx context.Context, profile *config.Profile, args []
 	})
 }
 
-func (s Service) requireDrive9Capabilities(ctx context.Context, profile *config.Profile, capabilities ...string) error {
-	needLayerHelp := false
-	needMountHelp := false
-	for _, capability := range capabilities {
-		switch capability {
-		case drive9CapabilityLayerFork, drive9CapabilityLayerChain, drive9CapabilityLayerDelete:
-			needLayerHelp = true
-		case drive9CapabilityLayerMount, drive9CapabilityCheckpointMount:
-			needMountHelp = true
-		default:
-			return apperr.New("fs.companion_capability_unknown", "runtime", 1, fmt.Sprintf("unknown ti fs companion capability %q", capability))
-		}
+func (s Service) requireDrive9Layer(ctx context.Context, profile *config.Profile, mountLayer bool) error {
+	result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"fs", "layer", "help"}, CaptureStdout: true})
+	if err != nil {
+		return incompatibleDrive9Error(err)
 	}
-
-	layerHelp := ""
-	if needLayerHelp {
-		result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"fs", "layer", "help"}, CaptureStdout: true})
+	if missing := drive9cap.MissingLayerCommand(string(result.Stdout) + "\n" + string(result.Stderr)); missing != "" {
+		return incompatibleDrive9Error(fmt.Errorf("missing drive9 fs layer %s", missing))
+	}
+	if mountLayer {
+		mount, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"mount", "--help"}, CaptureStdout: true})
 		if err != nil {
 			return incompatibleDrive9Error(err)
 		}
-		layerHelp = string(result.Stdout) + "\n" + string(result.Stderr)
-	}
-	mountHelp := ""
-	if needMountHelp {
-		result, err := s.drive9Runner().Run(ctx, fswrap.RunOptions{Profile: profile, Args: []string{"mount", "--help"}, CaptureStdout: true})
-		if err != nil {
-			return incompatibleDrive9Error(err)
-		}
-		mountHelp = string(result.Stdout) + "\n" + string(result.Stderr)
-	}
-
-	for _, capability := range capabilities {
-		available := false
-		switch capability {
-		case drive9CapabilityLayerFork:
-			available = layerHelpHasCommand(layerHelp, "fork")
-		case drive9CapabilityLayerChain:
-			available = layerHelpHasCommand(layerHelp, "chain")
-		case drive9CapabilityLayerDelete:
-			available = layerHelpHasCommand(layerHelp, "delete")
-		case drive9CapabilityLayerMount:
-			available = strings.Contains(mountHelp, "-layer string") || strings.Contains(mountHelp, "--layer string")
-		case drive9CapabilityCheckpointMount:
-			available = strings.Contains(mountHelp, "-checkpoint string") || strings.Contains(mountHelp, "--checkpoint string")
-		}
-		if !available {
-			return incompatibleDrive9Error(nil)
+		if !drive9cap.SupportsLayerMount(string(mount.Stdout) + "\n" + string(mount.Stderr)) {
+			return incompatibleDrive9Error(fmt.Errorf("missing drive9 mount --layer"))
 		}
 	}
 	return nil
-}
-
-func layerHelpHasCommand(help, command string) bool {
-	for _, line := range strings.FieldsFunc(help, func(r rune) bool {
-		return r == '<' || r == '>' || r == '|' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
-	}) {
-		if line == command {
-			return true
-		}
-	}
-	return false
 }
 
 func incompatibleDrive9Error(cause error) error {
 	if isFSPlacementError(cause) {
 		return cause
 	}
-	message := "the installed ti-drive9 companion does not support filesystem layer fork workflows; update or reinstall ti after a compatible companion release is available"
+	message := "the installed ti-drive9 companion does not support the required filesystem layer commands or mount options; update or reinstall ti after a compatible companion release is available"
 	if cause != nil {
 		return apperr.Wrap("fs.companion_incompatible", "runtime", 1, message, cause)
 	}
@@ -586,9 +538,6 @@ func (s Service) drive9SearchFileContent(ctx context.Context, opts SearchFileCon
 		return SearchFilesResult{}, apperr.New("fs.missing_pattern", "usage", 2, "--pattern is required")
 	}
 	args := []string{"fs", "grep"}
-	if strings.TrimSpace(opts.LayerID) != "" {
-		args = append(args, "--layer", strings.TrimSpace(opts.LayerID))
-	}
 	args = append(args, opts.Pattern, drive9Remote(remotePath))
 	result, err := s.drive9Run(ctx, opts.Profile, args, true)
 	if err != nil {
@@ -612,9 +561,6 @@ func (s Service) drive9FindFiles(ctx context.Context, opts FindFilesOptions) (Se
 	if opts.Tag != "" {
 		args = append(args, "-tag", opts.Tag)
 	}
-	if opts.LayerID != "" {
-		args = append(args, "--layer", opts.LayerID)
-	}
 	if opts.Newer != "" {
 		args = append(args, "-newer", opts.Newer)
 	}
@@ -635,17 +581,25 @@ func (s Service) drive9FindFiles(ctx context.Context, opts FindFilesOptions) (Se
 }
 
 func (s Service) drive9CreateLayer(ctx context.Context, opts CreateLayerOptions) (LayerResult, error) {
+	tags, ttl, err := LayerMetadata(opts.Tags, opts.TTL)
+	if err != nil {
+		return LayerResult{}, err
+	}
 	baseRoot, err := normalizeRemotePath(opts.BaseRootPath)
 	if err != nil {
 		return LayerResult{}, err
 	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerResult{}, err
+	}
 	args := []string{"fs", "layer", "create", "--json"}
-	appendFlagValue(&args, "--id", opts.LayerID)
 	appendFlagValue(&args, "--name", opts.LayerName)
-	appendFlagValue(&args, "--durability", opts.DurabilityMode)
+	if strings.TrimSpace(opts.TTL) != "" {
+		args = append(args, "--ttl", strconv.FormatInt(ttl, 10))
+	}
 	appendFlagValue(&args, "--actor", opts.ActorID)
-	for _, tag := range opts.Tags {
-		appendFlagValue(&args, "--tag", tag)
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		args = append(args, "--tag", key+"="+tags[key])
 	}
 	args = append(args, drive9Remote(baseRoot))
 	result, err := s.drive9Run(ctx, opts.Profile, args, true)
@@ -660,7 +614,10 @@ func (s Service) drive9CreateLayer(ctx context.Context, opts CreateLayerOptions)
 }
 
 func (s Service) drive9ListLayers(ctx context.Context, opts ListLayersOptions) (LayerListResult, error) {
-	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "list", "--json"}, true)
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerListResult{}, err
+	}
+	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "ls", "--json"}, true)
 	if err != nil {
 		return LayerListResult{}, err
 	}
@@ -672,13 +629,21 @@ func (s Service) drive9ListLayers(ctx context.Context, opts ListLayersOptions) (
 }
 
 func (s Service) drive9ForkLayer(ctx context.Context, opts ForkLayerOptions) (LayerResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerFork); err != nil {
+	tags, ttl, err := LayerMetadata(opts.Tags, opts.TTL)
+	if err != nil {
+		return LayerResult{}, err
+	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
 		return LayerResult{}, err
 	}
 	args := []string{"fs", "layer", "fork", "--json"}
-	appendFlagValue(&args, "--id", opts.LayerID)
 	appendFlagValue(&args, "--name", opts.LayerName)
-	appendFlagValue(&args, "--checkpoint", opts.CheckpointID)
+	if strings.TrimSpace(opts.TTL) != "" {
+		args = append(args, "--ttl", strconv.FormatInt(ttl, 10))
+	}
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		args = append(args, "--tag", key+"="+tags[key])
+	}
 	appendFlagValue(&args, "--actor", opts.ActorID)
 	args = append(args, strings.TrimSpace(opts.ParentLayerRef))
 	result, err := s.drive9Run(ctx, opts.Profile, args, true)
@@ -692,38 +657,28 @@ func (s Service) drive9ForkLayer(ctx context.Context, opts ForkLayerOptions) (La
 	return LayerResult{FSLayer: layer}, nil
 }
 
-func (s Service) drive9ListLayerChain(ctx context.Context, opts ListLayerChainOptions) (LayerChainResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerChain); err != nil {
-		return LayerChainResult{}, err
+func (s Service) drive9DeleteLayer(ctx context.Context, opts DeleteLayerOptions) (DeleteLayerResult, error) {
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return DeleteLayerResult{}, err
 	}
-	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "chain", "--json", strings.TrimSpace(opts.LayerRef)}, true)
+	args := []string{"fs", "layer", "rm", "--json"}
+	if opts.Force {
+		args = append(args, "--force")
+	}
+	args = append(args, strings.TrimSpace(opts.LayerRef))
+	result, err := s.drive9Run(ctx, opts.Profile, args, true)
 	if err != nil {
-		return LayerChainResult{}, err
+		return DeleteLayerResult{}, err
 	}
-	var out LayerChainResult
+	var out DeleteLayerResult
 	if err := json.Unmarshal(result.Stdout, &out); err != nil {
-		return LayerChainResult{}, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs layer chain response", err)
+		return out, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs layer deletion", err)
 	}
 	return out, nil
 }
 
-func (s Service) drive9DeleteLayer(ctx context.Context, opts DeleteLayerOptions) (DeleteLayerResult, error) {
-	if err := s.requireDrive9Capabilities(ctx, opts.Profile, drive9CapabilityLayerDelete); err != nil {
-		return DeleteLayerResult{}, err
-	}
-	args := []string{"fs", "layer", "delete"}
-	if opts.Cascade {
-		args = append(args, "--cascade")
-	}
-	args = append(args, strings.TrimSpace(opts.LayerRef))
-	if _, err := s.drive9Run(ctx, opts.Profile, args, true); err != nil {
-		return DeleteLayerResult{}, err
-	}
-	return DeleteLayerResult{Operation: "delete_layer", LayerRef: strings.TrimSpace(opts.LayerRef), Status: "abandoned", Cascade: opts.Cascade}, nil
-}
-
 func (s Service) drive9DescribeLayer(ctx context.Context, opts DescribeLayerOptions) (LayerResult, error) {
-	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "status", "--json", strings.TrimSpace(opts.LayerID)}, true)
+	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "inspect", "--json", strings.TrimSpace(opts.LayerID)}, true)
 	if err != nil {
 		return LayerResult{}, err
 	}
@@ -734,60 +689,23 @@ func (s Service) drive9DescribeLayer(ctx context.Context, opts DescribeLayerOpti
 	return LayerResult{FSLayer: layer}, nil
 }
 
-func (s Service) drive9DiffLayer(ctx context.Context, opts LayerEntriesOptions) (LayerEntriesResult, error) {
-	layerID := strings.TrimSpace(opts.LayerID)
-	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, []string{"fs", "layer", "diff", "--json", layerID}, true)
+func (s Service) MergeLayer(ctx context.Context, opts LayerActionOptions) (LayerMergeResult, error) {
+	opts.LayerID = strings.TrimSpace(opts.LayerID)
+	if err := validateLayerReference(opts.LayerID, "--layer-ref"); err != nil {
+		return LayerMergeResult{}, err
+	}
+	if err := s.requireDrive9Layer(ctx, opts.Profile, false); err != nil {
+		return LayerMergeResult{}, err
+	}
+	result, err := s.drive9Run(ctx, opts.Profile, []string{"fs", "layer", "merge", "--json", opts.LayerID}, true)
 	if err != nil {
-		return LayerEntriesResult{}, err
+		return LayerMergeResult{}, err
 	}
-	var out LayerEntriesResult
+	var out LayerMergeResult
 	if err := json.Unmarshal(result.Stdout, &out); err != nil {
-		return LayerEntriesResult{}, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs layer diff response", err)
-	}
-	out.LayerID = layerID
-	if opts.MaxSeq > 0 {
-		filtered := out.Entries[:0]
-		for _, entry := range out.Entries {
-			if entry.EntrySeq <= opts.MaxSeq {
-				filtered = append(filtered, entry)
-			}
-		}
-		out.Entries = filtered
+		return out, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs layer merge", err)
 	}
 	return out, nil
-}
-
-func (s Service) drive9CreateLayerCheckpoint(ctx context.Context, opts CreateLayerCheckpointOptions) (LayerCheckpointResult, error) {
-	args := []string{"fs", "layer", "checkpoint", "--json"}
-	appendFlagValue(&args, "--id", opts.CheckpointID)
-	appendFlagValue(&args, "--label", opts.Label)
-	args = append(args, strings.TrimSpace(opts.LayerID))
-	result, err := s.drive9RunTransientRetry(ctx, opts.Profile, args, true)
-	if err != nil {
-		return LayerCheckpointResult{}, err
-	}
-	var checkpoint apifs.FSLayerCheckpoint
-	if err := json.Unmarshal(result.Stdout, &checkpoint); err != nil {
-		return LayerCheckpointResult{}, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs layer checkpoint response", err)
-	}
-	return LayerCheckpointResult{FSLayerCheckpoint: checkpoint}, nil
-}
-
-func (s Service) drive9RollbackLayer(ctx context.Context, opts LayerActionOptions) (LayerActionResult, error) {
-	layerID := strings.TrimSpace(opts.LayerID)
-	if _, err := s.drive9Run(ctx, opts.Profile, []string{"fs", "layer", "rollback", layerID}, true); err != nil {
-		return LayerActionResult{}, err
-	}
-	return LayerActionResult{Operation: "rollback_layer", LayerID: layerID, Status: "rolled_back"}, nil
-}
-
-func (s Service) drive9CommitLayer(ctx context.Context, opts LayerActionOptions) (LayerCommitResult, error) {
-	layerID := strings.TrimSpace(opts.LayerID)
-	result, err := s.drive9Run(ctx, opts.Profile, []string{"fs", "layer", "commit", layerID}, true)
-	if err != nil {
-		return LayerCommitResult{}, err
-	}
-	return LayerCommitResult{FSLayerCommit: parseDrive9LayerCommit(layerID, result.Stdout)}, nil
 }
 
 func (s Service) drive9GitCloneWorkspace(ctx context.Context, opts GitWorkspaceCloneOptions) (GitWorkspaceCloneResult, error) {
@@ -1456,10 +1374,11 @@ func replayablePackPaths(locator mountlocator.Locator) ([]string, []MountRuntime
 			Message: "the mount did not record the local overlay root it packs from, so ti cannot verify the recorded --pack-path values and does not replay them",
 		}}
 	}
+	localRoot := layerLocalRoot(locator.LocalRoot, locator.LayerID)
 	kept := make([]string, 0, len(locator.PackPaths))
 	var checks []MountRuntimeCheck
 	for _, packPath := range locator.PackPaths {
-		overlayPath := mountPackOverlayPath(locator.LocalRoot, mountPackArchivePath(locator.RemotePath, packPath))
+		overlayPath := mountPackOverlayPath(localRoot, mountPackArchivePath(locator.RemotePath, packPath))
 		// The companion normalizes the archive path to NFC and this check compares
 		// raw bytes, so a name in another normalization form is either skipped
 		// here or replayed and then not found by the pack after the detach. ti
@@ -1495,13 +1414,13 @@ func (s Service) writeDrive9MountLocator(profile *config.Profile, mountPath, kin
 	}
 	locator = locator.WithTokenCorrelation(profile.FSTenantID, profile.FSTokenID, fsTokenFingerprint(profile.FSAPIKey)).WithServiceAddress(profile.FSServiceAddress).WithDriver(driver)
 	if opts != nil {
-		locator = locator.WithLayerView(opts.RemotePath, opts.LayerRef, opts.CheckpointID, opts.ReadOnly)
+		locator = locator.WithLayerView(opts.RemotePath, opts.LayerRef, opts.LayerID, opts.ReadOnly)
 		// The companion's `mount` has no pack-path flag, so the values have to
 		// survive until unmount: `drive9 umount --pack-path` is what makes the
 		// automatic pack include them. Only a FUSE mount has a local overlay to
 		// pack, and only a recorded local root lets unmount verify a path before
 		// detaching the mount.
-		if driver == "fuse" && len(opts.PackPaths) > 0 {
+		if driver == "fuse" && (len(opts.PackPaths) > 0 || opts.LayerID != "") {
 			locator.PackPaths = opts.PackPaths
 			locator.LocalRoot = localRoot
 		}
@@ -1735,21 +1654,6 @@ func parseDrive9Paths(raw []byte, limit int32) []SearchResult {
 		return []SearchResult{}
 	}
 	return results
-}
-
-func parseDrive9LayerCommit(layerID string, raw []byte) apifs.FSLayerCommit {
-	commit := apifs.FSLayerCommit{LayerID: layerID, Status: "committed"}
-	parts := strings.Fields(string(bytes.TrimSpace(raw)))
-	for _, part := range parts {
-		if strings.HasPrefix(part, "applied=") {
-			applied, _ := strconv.Atoi(strings.TrimPrefix(part, "applied="))
-			commit.Applied = applied
-		}
-		if strings.HasPrefix(part, "layer=") && commit.LayerID == "" {
-			commit.LayerID = strings.TrimPrefix(part, "layer=")
-		}
-	}
-	return commit
 }
 
 func journalAppendStdin(opts JournalAppendOptions) ([]byte, error) {

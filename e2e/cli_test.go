@@ -1015,15 +1015,15 @@ func TestFSRemoteInventoryAndIDCredentialSelectionAcrossCommandFamilies(t *testi
 	git.wantExitCode(0)
 	mount := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "fs", "mount-file-system", "--file-system-id", "tenant-aws-us-west-2", "--mount-path", filepath.Join(home, "mount"))
 	mount.wantExitCode(0)
-	profileFork := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "--region", "aws-us-west-2", "fs", "fork-layer", "--file-system-id", "tenant-aws-us-west-2", "--parent-layer-ref", "parent-id", "--layer-id", "profile-child")
+	profileFork := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "--region", "aws-us-west-2", "fs", "fork-layer", "--file-system-id", "tenant-aws-us-west-2", "--parent-layer-ref", "parent-id", "--layer-name", "profile-child")
 	profileFork.wantExitCode(0)
 	profileFork.wantStdoutContains(`"layer_id": "child-id"`)
-	profileChain := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "--region", "aws-us-west-2", "fs", "list-layer-chain", "--file-system-id", "tenant-aws-us-west-2", "--layer-ref", "profile-child")
-	profileChain.wantExitCode(0)
-	profileChain.wantStdoutContains(`"chain"`)
+	profileInspect := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "--region", "aws-us-west-2", "fs", "describe-layer", "--file-system-id", "tenant-aws-us-west-2", "--layer-ref", "profile-child")
+	profileInspect.wantExitCode(0)
+	profileInspect.wantStdoutContains(`"fence"`)
 	profileDeleteLayer := runTIWithInput(t, bin, "", baseEnv, "--profile", "stage", "--region", "aws-us-west-2", "fs", "delete-layer", "--file-system-id", "tenant-aws-us-west-2", "--layer-ref", "profile-child")
 	profileDeleteLayer.wantExitCode(0)
-	profileDeleteLayer.wantStdoutContains(`"status": "abandoned"`)
+	profileDeleteLayer.wantStdoutContains(`"status": "deleted"`)
 
 	calls := readFakeDrive9Calls(t, recordPath)
 	for _, call := range calls {
@@ -1034,8 +1034,8 @@ func TestFSRemoteInventoryAndIDCredentialSelectionAcrossCommandFamilies(t *testi
 	assertFakeDrive9Call(t, calls, []string{"fs", "ls"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
 	assertFakeDrive9Call(t, calls, []string{"vault", "ls"}, drive9TestToken("tenant-aws-us-east-1"), home, "stage", "tenant-aws-us-east-1", eastControl.URL(), "aws-us-east-1")
 	assertFakeDrive9Call(t, calls, []string{"fs", "layer", "fork"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
-	assertFakeDrive9Call(t, calls, []string{"fs", "layer", "chain"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
-	assertFakeDrive9Call(t, calls, []string{"fs", "layer", "delete"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
+	assertFakeDrive9Call(t, calls, []string{"fs", "layer", "inspect"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
+	assertFakeDrive9Call(t, calls, []string{"fs", "layer", "rm"}, drive9TestToken("tenant-aws-us-west-2"), home, "stage", "tenant-aws-us-west-2", westControl.URL(), "aws-us-west-2")
 	if !eastControl.hasRequest(http.MethodPost, "/v1/admin/tenants") ||
 		!eastControl.hasRequest(http.MethodGet, "/v1/admin/tenants", "display_name=agent", "label=environment%3D%3Dproduction") ||
 		!westControl.hasRequest(http.MethodGet, "/v1/admin/tenants/tenant-aws-us-west-2") {
@@ -1674,64 +1674,55 @@ func TestFSLayerForkWorkflowCommands(t *testing.T) {
 	}
 	seedFSCredential(t, home, "default", "tenant-layer", "aws-us-east-1", "https://fs-east.test", drive9TestToken("tenant-layer"))
 
-	fork := runTIWithInput(t, bin, "", env, "fs", "fork-layer", "--parent-layer-ref", "research-base", "--layer-id", "child-id", "--layer-name", "child", "--checkpoint-id", "seed", "--actor-id", "agent")
+	run := func(args ...string) commandResult {
+		return runTIWithInput(t, bin, "", env, append([]string{"fs"}, args...)...)
+	}
+	create := run("create-layer", "--base-root-path", "/workspace", "--layer-name", "child", "--ttl", "5m", "--tag", " k = v ")
+	create.wantExitCode(0)
+	fork := run("fork-layer", "--parent-layer-ref", "research-base", "--layer-name", "child", "--tag", "k=v", "--ttl", "1h", "--actor-id", "agent")
 	fork.wantExitCode(0)
-	fork.wantStdoutContains(`"parent_layer_id": "parent-id"`)
-	fork.wantStdoutNotContains("drive9_")
-
-	chain := runTIWithInput(t, bin, "", env, "fs", "list-layer-chain", "--layer-ref", "child-id", "--output", "text")
-	chain.wantExitCode(0)
-	chain.wantStdoutContains("LAYER_ID")
-	chain.wantStdoutContains("root-id")
-	chain.wantStdoutContains("child-id")
-
-	queried := runTIWithInput(t, bin, "", env, "fs", "list-layer-chain", "--layer-ref", "child-id", "--query", "chain[].layer_id")
-	queried.wantExitCode(0)
-	queried.wantStdoutContains("root-id")
-
-	dryRunDelete := runTIWithInput(t, bin, "", env, "fs", "delete-layer", "--layer-ref", "child-id", "--cascade", "--dry-run")
-	dryRunDelete.wantExitCode(0)
-	dryRunDelete.wantStdoutContains(`"operation": "delete_layer"`)
-	dryRunDelete.wantStdoutContains(`"companion_capability"`)
-	dryRunDelete.wantStdoutNotContains(drive9TestToken("tenant-layer"))
-
-	deleted := runTIWithInput(t, bin, "", env, "fs", "delete-layer", "--layer-ref", "child-id", "--cascade", "--output", "text")
-	deleted.wantExitCode(0)
-	deleted.wantStdoutContains("status=abandoned")
-
-	recursive := runTIWithInput(t, bin, "", env, "fs", "copy-file", "--from-local", ".", "--to-remote", "/workspace", "--recursive", "--layer-id", "child-id")
-	recursive.wantExitCode(2)
-	recursive.wantStderrContains("--recursive cannot be combined with --layer-id")
-
-	checkpointWithoutLayer := runTIWithInput(t, bin, "", env, "fs", "mount-file-system", "--mount-path", filepath.Join(home, "missing-layer"), "--driver", "fuse", "--checkpoint-id", "seed")
-	checkpointWithoutLayer.wantExitCode(2)
-	checkpointWithoutLayer.wantStderrContains("--checkpoint-id requires --layer-ref")
-
-	webdavLayer := runTIWithInput(t, bin, "", env, "fs", "mount-file-system", "--mount-path", filepath.Join(home, "webdav"), "--driver", "webdav", "--layer-ref", "child-id")
-	webdavLayer.wantExitCode(2)
-	webdavLayer.wantStderrContains("layer and checkpoint mounts require FUSE")
-
-	mountPath := filepath.Join(home, "checkpoint")
-	mounted := runTIWithInput(t, bin, "", env, "fs", "mount-file-system", "--mount-path", mountPath, "--remote-path", "/workspace", "--driver", "fuse", "--layer-ref", "child-id", "--checkpoint-id", "seed")
+	fork.wantStdoutContains("parent-id")
+	list := run("list-layers", "--output", "text")
+	list.wantExitCode(0)
+	list.wantStdoutContains("FENCE")
+	for _, name := range []string{"merge-layer", "commit-layer"} {
+		flag := "--layer-ref"
+		if name == "commit-layer" {
+			flag = "--layer-id"
+		}
+		dry := run(name, flag, "child", "--dry-run")
+		dry.wantExitCode(0)
+		dry.wantStdoutContains("merge_layer")
+		r := run(name, flag, "child")
+		r.wantExitCode(0)
+		r.wantStdoutContains(`"applied_paths": 2`)
+	}
+	run("delete-layer", "--layer-ref", "child", "--force").wantExitCode(0)
+	for _, operation := range [][]string{{"create-layer", "--base-root-path", "/workspace"}, {"fork-layer", "--parent-layer-ref", "base"}} {
+		for _, bad := range [][]string{{"--ttl", "1.5s"}, {"--ttl", "-5"}, {"--ttl", "bogus"}, {"--tag", "missing-equals"}, {"--tag", "k=v", "--tag", " k =other"}} {
+			for _, dry := range [][]string{nil, {"--dry-run"}} {
+				args := append(append([]string{}, operation...), bad...)
+				run(append(args, dry...)...).wantExitCode(2)
+			}
+		}
+	}
+	removed := [][]string{{"fork-layer", "--checkpoint-id", "v1"}, {"mount-file-system", "--checkpoint-id", "cp"}, {"find-files", "--layer-id", "child"}, {"search-file-content", "--layer-id", "child"}, {"create-layer", "--layer-id", "forced"}, {"delete-layer", "--cascade"}, {"create-layer", "--durability-mode", "durable"}, {"fork-layer", "--layer-id", "child"}}
+	for _, args := range removed {
+		res := run(args...)
+		res.wantExitCode(2)
+		res.wantStderrContains("unknown flag")
+	}
+	mountPath := filepath.Join(home, "mounted")
+	mounted := run("mount-file-system", "--mount-path", mountPath, "--remote-path", "/workspace", "--driver", "fuse", "--layer-ref", "child", "--read-only")
 	mounted.wantExitCode(0)
-	mounted.wantStdoutContains(`"read_only": true`)
-	mounted.wantStdoutContains(`"durability": "auto"`)
-	mounted.wantStdoutContains(`"checkpoint_id": "seed"`)
-
-	explicitWritable := runTIWithInput(t, bin, "", env, "fs", "mount-file-system", "--mount-path", filepath.Join(home, "writable-checkpoint"), "--driver", "fuse", "--layer-ref", "child-id", "--checkpoint-id", "seed", "--read-only=false")
-	explicitWritable.wantExitCode(2)
-	explicitWritable.wantStderrContains("checkpoint mounts are read-only")
-	explicitWriteBack := runTIWithInput(t, bin, "", env, "fs", "mount-file-system", "--mount-path", filepath.Join(home, "write-back-checkpoint"), "--driver", "fuse", "--layer-ref", "child-id", "--checkpoint-id", "seed", "--write-back-cache=true")
-	explicitWriteBack.wantExitCode(2)
-	explicitWriteBack.wantStderrContains("checkpoint mounts are read-only")
-	unmounted := runTIWithInput(t, bin, "", env, "fs", "unmount-file-system", "--mount-path", mountPath)
-	unmounted.wantExitCode(0)
-
+	mounted.wantStdoutContains(`"layer_id": "layer_01jz0123456789abcdefghjkmn"`)
+	run("unmount-file-system", "--mount-path", mountPath).wantExitCode(0)
 	calls := readFakeDrive9Calls(t, recordPath)
-	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "fork", "--json", "--id", "child-id", "--name", "child", "--checkpoint", "seed", "--actor", "agent", "research-base"})
-	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "chain", "--json", "child-id"})
-	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "delete", "--cascade", "child-id"})
-	assertFakeDrive9Args(t, calls, []string{"mount", "--mode", "fuse", "--read-only", "--layer", "child-id", "--checkpoint", "seed", "--cache-size", "128", "--read-cache-max-file-mb", "4", "--read-cache-ttl", "30s", ":/workspace", mountPath})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "create", "--json", "--name", "child", "--ttl", "300", "--tag", "k=v", ":/workspace"})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "fork", "--json", "--name", "child", "--ttl", "3600", "--tag", "k=v", "--actor", "agent", "research-base"})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "merge", "--json", "child"})
+	assertFakeDrive9Args(t, calls, []string{"fs", "layer", "rm", "--json", "--force", "child"})
+
 }
 
 func TestFSImportFileSystemToken(t *testing.T) {

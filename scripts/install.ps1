@@ -27,7 +27,7 @@ function Assert-CompanionCommandSurface($CompanionPath) {
     if ($LASTEXITCODE -ne 0) {
         Fail "downloaded ti-drive9 companion cannot report its filesystem layer commands"
     }
-    foreach ($command in @("fork", "chain", "delete")) {
+    foreach ($command in @("create", "ls", "inspect", "fork", "merge", "rm")) {
         if ($layerHelp -notmatch "(?m)(^|[\s<|])$command([\s>|]|$)") {
             Fail "downloaded ti-drive9 companion is incompatible: missing drive9 fs layer $command"
         }
@@ -37,10 +37,8 @@ function Assert-CompanionCommandSurface($CompanionPath) {
     if ($LASTEXITCODE -ne 0) {
         Fail "downloaded ti-drive9 companion cannot report its mount options"
     }
-    foreach ($flag in @("layer", "checkpoint")) {
-        if ($mountHelp -notmatch "(?m)(^|\s)--?$flag(\s|$)") {
-            Fail "downloaded ti-drive9 companion is incompatible: missing drive9 mount --$flag"
-        }
+    if ($mountHelp -notmatch "(?m)(^|\s)--?layer(\s|$)") {
+        Fail "downloaded ti-drive9 companion is incompatible: missing drive9 mount --layer"
     }
 
     $null = (& $CompanionPath exec --help 2>&1 | Out-String)

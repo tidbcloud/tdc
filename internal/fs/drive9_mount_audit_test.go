@@ -766,3 +766,53 @@ func TestDrive9FailedUnmountPreservesMountLocator(t *testing.T) {
 		t.Fatalf("failed unmount removed mount locator: %v", err)
 	}
 }
+
+func TestLayerMountScopesUnpackAndPackPaths(t *testing.T) {
+	home, base, mount := t.TempDir(), t.TempDir(), t.TempDir()
+	const id = "layer_01jz0123456789abcdefghjkmn"
+	scoped := filepath.Join(base, "views", "d2b7ded3898e7d4333a48e1aa6ba0722ee05cf6ee6efdda53a4d644fb9b04976")
+	for _, path := range []string{filepath.Join(base, "overlay", "main"), filepath.Join(scoped, "overlay", "trial")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	companion, _ := buildFakeDrive9(t)
+	service := testCompanionService(home, companion)
+	service.mountPointActive = trueMountEvidence
+	result, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{
+		Profile: dataProfile(), Driver: "fuse", MountPath: mount, LayerRef: "named-trial", LocalRoot: base, MountProfile: "portable", PackPaths: []string{"trial", "main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.LocalRoot != scoped {
+		t.Fatalf("audit root = %q, want %q", result.LocalRoot, scoped)
+	}
+	locator, _, err := mountlocator.Read(home, mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locator.LayerID != id || locator.LocalRoot != base {
+		t.Fatalf("unexpected locator root or layer ID: %v", locator)
+	}
+	paths, checks := replayablePackPaths(locator)
+	if len(paths) != 1 || paths[0] != "trial" || len(checks) != 1 {
+		t.Fatalf("pack paths=%v, checks=%v", paths, checks)
+	}
+	unpackRoot, err := service.unpackAuditLocalRoot(UnpackFileSystemOptions{MountPath: mount})
+	if err != nil || unpackRoot != scoped {
+		t.Fatalf("unpack root=%q err=%v", unpackRoot, err)
+	}
+}
+
+func TestLayerMountRequiresObservableOverlay(t *testing.T) {
+	companion, _ := buildFakeDrive9(t)
+	service := testCompanionService(t.TempDir(), companion)
+	service.mountPointActive = trueMountEvidence
+	_, err := service.MountFileSystem(context.Background(), MountFileSystemOptions{
+		Profile: dataProfile(), Driver: "fuse", MountPath: t.TempDir(), LayerRef: "named-trial", LocalRoot: t.TempDir(), MountProfile: "portable",
+	})
+	if apperr.CodeFor(err) != "fs.unpack_audit_incomplete" {
+		t.Fatalf("missing layer overlay: %v", err)
+	}
+}

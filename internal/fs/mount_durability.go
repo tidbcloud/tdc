@@ -152,7 +152,7 @@ func companionMountMode(driver string) string {
 // mountDurabilityForwarded reports whether ti pins the tier on the companion
 // argv. It pins FUSE mounts, including automatic ones that resolve to FUSE, so
 // an ordinary mount keeps the documented interactive default instead of the
-// engine's auto default. Checkpoint mounts are read-only and forward nothing.
+// engine's auto default.
 func mountDurabilityForwarded(opts MountFileSystemOptions) bool {
-	return opts.CheckpointID == "" && companionMountMode(opts.Driver) == "fuse"
+	return !opts.ReadOnly && companionMountMode(opts.Driver) == "fuse"
 }

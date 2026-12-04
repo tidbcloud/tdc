@@ -25,6 +25,7 @@ import (
 	apitransport "github.com/tidbcloud/ti-cli/internal/api/transport"
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/credentialenv"
+	"github.com/tidbcloud/ti-cli/internal/drive9cap"
 	"github.com/tidbcloud/ti-cli/internal/version"
 )
 
@@ -793,20 +794,16 @@ func validateDrive9Companion(ctx context.Context, path string) error {
 	if err != nil {
 		return incompatibleDrive9CompanionError("read filesystem layer command surface", layerHelp, err)
 	}
-	for _, command := range []string{"fork", "chain", "delete"} {
-		if !drive9HelpHasToken(layerHelp, command) {
-			return incompatibleDrive9CompanionError("missing `drive9 fs layer "+command+"`", layerHelp, nil)
-		}
+	if command := drive9cap.MissingLayerCommand(layerHelp); command != "" {
+		return incompatibleDrive9CompanionError("missing `drive9 fs layer "+command+"`", layerHelp, nil)
 	}
 
 	mountHelp, err := drive9HelpOutput(ctx, path, "mount", "--help")
 	if err != nil {
 		return incompatibleDrive9CompanionError("read filesystem mount command surface", mountHelp, err)
 	}
-	for _, flag := range []string{"layer", "checkpoint"} {
-		if !drive9HelpHasFlag(mountHelp, flag) {
-			return incompatibleDrive9CompanionError("missing `drive9 mount --"+flag+"`", mountHelp, nil)
-		}
+	if !drive9cap.SupportsLayerMount(mountHelp) {
+		return incompatibleDrive9CompanionError("missing `drive9 mount --layer`", mountHelp, nil)
 	}
 
 	if _, err := drive9HelpOutput(ctx, path, "exec", "--help"); err != nil {
@@ -824,30 +821,6 @@ func drive9HelpOutput(ctx context.Context, path string, args ...string) (string,
 	cmd.Env = credentialenv.ScrubbedEnviron()
 	output, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(output)), err
-}
-
-func drive9HelpHasToken(help, token string) bool {
-	return slicesContains(strings.FieldsFunc(help, func(r rune) bool {
-		return r == '<' || r == '>' || r == '|' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
-	}), token)
-}
-
-func drive9HelpHasFlag(help, flag string) bool {
-	for _, field := range strings.Fields(help) {
-		if strings.TrimLeft(field, "-") == flag {
-			return true
-		}
-	}
-	return false
-}
-
-func slicesContains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 func incompatibleDrive9CompanionError(detail, output string, cause error) error {

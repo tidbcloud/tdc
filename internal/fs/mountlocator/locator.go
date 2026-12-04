@@ -35,21 +35,20 @@ type Locator struct {
 	TokenFingerprint string `json:"token_fingerprint,omitempty"`
 	RemotePath       string `json:"remote_path,omitempty"`
 	LayerRef         string `json:"layer_ref,omitempty"`
-	CheckpointID     string `json:"checkpoint_id,omitempty"`
+	LayerID          string `json:"layer_id,omitempty"`
 	ReadOnly         bool   `json:"read_only,omitempty"`
 	// LocalRoot and PackPaths let unmount hand the extra `--pack-path` values
 	// to the companion, which is the only channel into the automatic pack (the
-	// companion's mount has no pack-path flag). LocalRoot is the mount's local
-	// overlay root, recorded so unmount can check that each path exists before
+	// companion's mount has no pack-path flag). LocalRoot is the base before layer scoping, recorded so unmount can check that each path exists before
 	// the mount is detached. Older locators omit both; omitted means "none".
 	LocalRoot string   `json:"local_root,omitempty"`
 	PackPaths []string `json:"pack_paths,omitempty"`
 }
 
-func (l Locator) WithLayerView(remotePath, layerRef, checkpointID string, readOnly bool) Locator {
+func (l Locator) WithLayerView(remotePath, layerRef, layerID string, readOnly bool) Locator {
 	l.RemotePath = strings.TrimSpace(remotePath)
 	l.LayerRef = strings.TrimSpace(layerRef)
-	l.CheckpointID = strings.TrimSpace(checkpointID)
+	l.LayerID = strings.TrimSpace(layerID)
 	l.ReadOnly = readOnly
 	return l
 }
